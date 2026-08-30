@@ -1,12 +1,12 @@
 package com.example.contacts.app;
 
 import com.example.contacts.controller.ContactController;
-import com.example.contacts.observer.AuditLogger;
-import com.example.contacts.repository.FileContactRepository;
-import com.example.contacts.repository.SqliteContactRepository;
 import com.example.contacts.domain.entity.Contact;
+import com.example.contacts.observer.AuditLogger;
+import com.example.contacts.repository.SqliteContactRepository;
 import com.example.contacts.service.CommandManager;
 import com.example.contacts.service.ContactService;
+import com.example.contacts.util.CsvImporter;
 import com.example.contacts.view.ConsoleView;
 
 import java.io.IOException;
@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  * Application entry point.
  *
  * Improvements (see Architectural Review):
- *  - Issue 4.x:  Uses SqliteContactRepository instead of FileContactRepository
+ *  - Issue 4.x:  Uses SqliteContactRepository
  *  - Issue 9.2:  JVM shutdown hook calls service.flush() on SIGTERM / normal exit
  *  - Issue 9.2:  Periodic background flush every 60 s (extra safety net)
  *  - Issue 8.1:  AuditLogger now receives a Path and writes only after successful
@@ -31,18 +31,11 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Application {
 
-    private static final String DB_FILE  = "contacts.db";
-    private static final String CSV_FILE = "contacts.csv";
-    private static final String CSV_BAK  = "contacts.csv.bak";
-
-    /** Periodic flush interval in seconds (crash-safe shutdown safety net). */
-    private static final int FLUSH_INTERVAL_SECONDS = 60;
-
     public static void main(String[] args) {
         // -------------------------------------------------------
         // 1. Initialize SQLite repository (Issue 4.x)
         // -------------------------------------------------------
-        SqliteContactRepository repository = new SqliteContactRepository(DB_FILE);
+        SqliteContactRepository repository = new SqliteContactRepository(AppConstants.DB_FILE);
 
         // -------------------------------------------------------
         // 2. Migrate existing contacts.csv → SQLite (if present)
@@ -53,7 +46,7 @@ public final class Application {
         // 3. Initialize CommandManager + JSON audit logger (Issue 8.3)
         // -------------------------------------------------------
         CommandManager commandManager = new CommandManager();
-        Path auditPath = Path.of("audit.log");
+        Path auditPath = Path.of(AppConstants.AUDIT_LOG_FILE);
         AuditLogger logger = new AuditLogger(auditPath, true);
         commandManager.setLogger(logger);
         System.out.println("Audit logger initialised: " + auditPath.toAbsolutePath());
@@ -90,8 +83,8 @@ public final class Application {
                         System.err.println("[Periodic flush] Error: " + e.getMessage());
                     }
                 },
-                FLUSH_INTERVAL_SECONDS,
-                FLUSH_INTERVAL_SECONDS,
+                AppConstants.FLUSH_INTERVAL_SECONDS,
+                AppConstants.FLUSH_INTERVAL_SECONDS,
                 TimeUnit.SECONDS
         );
 
@@ -110,13 +103,12 @@ public final class Application {
     }
 
     /**
-     * One-time migration: reads contacts.csv (if it exists and has content) using the
-     * legacy FileContactRepository and saves every contact into the new SQLite database.
-     * On success, the CSV file is renamed to contacts.csv.bak so the migration does
-     * not repeat on the next launch.
+     * One-time migration: reads {@code contacts.csv} (if it exists and has content)
+     * via the one-shot {@link CsvImporter} and writes each contact into SQLite.
+     * On success, the CSV is renamed to {@code .bak} so the migration never repeats.
      */
     private static void migrateCsvIfPresent(SqliteContactRepository repository) {
-        Path csvPath = Path.of(CSV_FILE);
+        Path csvPath = Path.of(AppConstants.CSV_FILE);
         if (!Files.exists(csvPath)) return;
 
         try {
@@ -127,17 +119,15 @@ public final class Application {
 
         System.out.println("Detected existing contacts.csv — migrating to SQLite...");
         try {
-            FileContactRepository csvRepo = new FileContactRepository(csvPath);
-            List<Contact> contacts = csvRepo.findAll();
+            List<Contact> contacts = CsvImporter.readAll(csvPath);
             int count = 0;
             for (Contact c : contacts) {
                 repository.save(c);
                 count++;
             }
-            // Rename CSV so migration only runs once
-            Files.move(csvPath, Path.of(CSV_BAK), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(csvPath, Path.of(AppConstants.CSV_BAK), StandardCopyOption.REPLACE_EXISTING);
             System.out.printf("Migration complete: %d contact(s) imported. " +
-                              "Original saved as %s%n", count, CSV_BAK);
+                              "Original saved as %s%n", count, AppConstants.CSV_BAK);
         } catch (Exception e) {
             System.err.println("Warning: CSV migration failed — " + e.getMessage() +
                                ". Continuing with empty SQLite database.");

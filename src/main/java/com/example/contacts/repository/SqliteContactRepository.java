@@ -12,7 +12,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -162,13 +161,6 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
     }
 
     @Override
-    public List<Contact> findWhere(Predicate<Contact> predicate) {
-        // No SQL equivalent for arbitrary predicate — load all and filter in-memory.
-        // With SQLite this is safe: each row is a fresh deserialized object.
-        return findAll().stream().filter(predicate).collect(Collectors.toUnmodifiableList());
-    }
-
-    @Override
     public List<Contact> fullTextSearch(String query) {
         if (query == null || query.isBlank()) return List.of();
         String pattern = "%" + query.trim().toLowerCase() + "%";
@@ -306,9 +298,53 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
         return removed;
     }
 
+    @Override
+    public List<Contact> saveAll(List<Contact> contacts) {
+        if (contacts == null || contacts.isEmpty()) return contacts == null ? List.of() : contacts;
+        lock.writeLock().lock();
+        try {
+            connection.setAutoCommit(false);
+            try (PreparedStatement ps = connection.prepareStatement(UPSERT)) {
+                for (Contact contact : contacts) {
+                    Optional<Address> addr = contact.getAddress();
+                    ps.setString(1,  contact.getId().toString());
+                    ps.setString(2,  contact.getFirstName());
+                    ps.setString(3,  contact.getLastName());
+                    ps.setString(4,  joinPipes(contact.getPhones().stream()
+                                                      .map(PhoneNumber::normalized)
+                                                      .collect(Collectors.toList())));
+                    ps.setString(5,  joinPipes(contact.getEmails().stream()
+                                                      .map(Email::normalized)
+                                                      .collect(Collectors.toList())));
+                    ps.setString(6,  addr.map(Address::street).orElse(null));
+                    ps.setString(7,  addr.map(Address::city).orElse(null));
+                    ps.setString(8,  addr.map(Address::region).orElse(null));
+                    ps.setString(9,  addr.map(Address::postalCode).orElse(null));
+                    ps.setString(10, addr.map(Address::country).orElse(null));
+                    ps.setString(11, contact.getCreatedAt().toString());
+                    ps.setString(12, contact.getUpdatedAt().toString());
+                    ps.setString(13, contact.getStatus().name());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+                connection.commit();
+            } catch (SQLException e) {
+                try { connection.rollback(); } catch (SQLException rb) { /* swallowed — original error wins */ }
+                throw new RuntimeException("saveAll failed for batch of " + contacts.size(), e);
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("saveAll transaction error", e);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        return contacts;
+    }
+
     /**
-     * No-op with SQLite: every save/delete is immediately durable via WAL.
-     * Kept in the interface for compatibility and graceful shutdown signalling.
+     * WAL mode ensures durability without an explicit flush step.
+     * A checkpoint is issued here as a courtesy on graceful shutdown.
      */
     @Override
     public void flush() {
@@ -322,15 +358,6 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
         } finally {
             lock.writeLock().unlock();
         }
-    }
-
-    /**
-     * No-op with SQLite: the database is always in sync with the in-memory view
-     * because there is no separate in-memory cache — every read hits the DB.
-     */
-    @Override
-    public void reload() {
-        // Nothing to do — SQLite is the single source of truth.
     }
 
     // ---------- Mapping helpers ----------

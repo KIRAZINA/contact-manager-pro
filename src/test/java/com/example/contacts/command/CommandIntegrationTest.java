@@ -4,8 +4,8 @@ import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.enum_.ContactStatus;
 import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
-import com.example.contacts.repository.ContactRepository;
-import com.example.contacts.repository.FileContactRepository;
+import com.example.contacts.repository.SqliteContactRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,13 +22,20 @@ class CommandIntegrationTest {
 
     @TempDir
     Path tempDir;
-    
-    private ContactRepository repo;
+
+    private SqliteContactRepository repo;
 
     @BeforeEach
     void setup() {
-        Path testFile = tempDir.resolve("commands-test.csv");
-        repo = new FileContactRepository(testFile);
+        Path dbPath = tempDir.resolve("commands-test.db");
+        repo = new SqliteContactRepository(dbPath.toString());
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (repo != null) {
+            repo.close();
+        }
     }
 
     // ========== UpdateContactCommand ==========

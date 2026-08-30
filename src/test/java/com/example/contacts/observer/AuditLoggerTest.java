@@ -5,8 +5,8 @@ import com.example.contacts.command.CreateContactCommand;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
-import com.example.contacts.repository.ContactRepository;
-import com.example.contacts.repository.FileContactRepository;
+import com.example.contacts.repository.SqliteContactRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -19,21 +19,21 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Tests for the refactored AuditLogger (JSON Lines format + size-based rotation).
+ * Tests for the refactored AuditLogger (JSON Lines format + numbered rotation).
  */
 class AuditLoggerTest {
 
     @TempDir
     Path tempDir;
 
-    private ContactRepository repo;
+    private SqliteContactRepository repo;
     private Command createCommand;
     private Path auditFile;
 
     @BeforeEach
     void setup() {
-        Path testCsv = tempDir.resolve("audit-test.csv");
-        repo = new FileContactRepository(testCsv);
+        Path dbPath = tempDir.resolve("audit-test.db");
+        repo = new SqliteContactRepository(dbPath.toString());
 
         Contact c = Contact.createNew("Ivan", "Petrenko",
                 List.of(new PhoneNumber("0671234567")),
@@ -41,6 +41,13 @@ class AuditLoggerTest {
         createCommand = new CreateContactCommand(repo, c);
 
         auditFile = tempDir.resolve("audit.log");
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (repo != null) {
+            repo.close();
+        }
     }
 
     @Test
@@ -61,7 +68,6 @@ class AuditLoggerTest {
         logger.log(createCommand, "EXECUTE");
 
         String content = Files.readString(auditFile);
-        // ISO format: yyyy-MM-ddTHH:mm:ss
         java.util.regex.Pattern pattern =
                 java.util.regex.Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}");
         assertTrue(pattern.matcher(content).find(),
@@ -92,7 +98,6 @@ class AuditLoggerTest {
         logger.log(createCommand, "UNDO");
 
         List<String> lines = Files.readAllLines(auditFile);
-        // Filter out any blank trailing lines
         long nonBlank = lines.stream().filter(l -> !l.isBlank()).count();
         assertEquals(2, nonBlank, "Expected 2 non-blank JSON lines");
         assertTrue(lines.get(0).contains("EXECUTE"));
@@ -101,14 +106,11 @@ class AuditLoggerTest {
 
     @Test
     void logShouldRotateWhenFileSizeExceedsThreshold() throws IOException {
-        // Use a threshold of 1 byte so the very first entry triggers rotation
         AuditLogger logger = new AuditLogger(auditFile, 1L, false);
 
-        // First write creates the file (no rotation yet — file doesn't exist)
         logger.log(createCommand, "EXECUTE");
         assertTrue(Files.exists(auditFile));
 
-        // Second write: file is now >= 1 byte → rotate then write fresh entry
         logger.log(createCommand, "UNDO");
 
         Path backup = auditFile.resolveSibling("audit.log.1");
@@ -116,5 +118,47 @@ class AuditLoggerTest {
 
         String newContent = Files.readString(auditFile);
         assertTrue(newContent.contains("UNDO"), "New log file must contain the post-rotation entry");
+    }
+
+    @Test
+    void rotationShouldShiftExistingBackupsAndPreserveHistory() throws IOException {
+        // Use maxBackups=3 and a 1-byte threshold so every log() call rotates.
+        AuditLogger logger = new AuditLogger(auditFile, 1L, 3, false);
+
+        // Round 1: creates audit.log with one entry.
+        logger.log(createCommand, "EXECUTE");
+        // Round 2: rotates audit.log -> audit.log.1, writes fresh.
+        logger.log(createCommand, "EXECUTE");
+        // Round 3: rotates audit.log -> audit.log.1, shifts old .1 -> .2, writes fresh.
+        logger.log(createCommand, "EXECUTE");
+
+        assertTrue(Files.exists(auditFile.resolveSibling("audit.log.1")));
+        assertTrue(Files.exists(auditFile.resolveSibling("audit.log.2")));
+        assertFalse(Files.exists(auditFile.resolveSibling("audit.log.3")),
+                "After 3 rounds with maxBackups=3, slot .3 should not exist yet");
+    }
+
+    @Test
+    void rotationShouldDropOldestWhenMaxBackupsExceeded() throws IOException {
+        AuditLogger logger = new AuditLogger(auditFile, 1L, 3, false);
+
+        // 4 log calls = 4 rotations: oldest should fall off the back of the 3-slot ring.
+        for (int i = 0; i < 4; i++) {
+            logger.log(createCommand, "EXECUTE");
+        }
+
+        assertTrue(Files.exists(auditFile.resolveSibling("audit.log.1")));
+        assertTrue(Files.exists(auditFile.resolveSibling("audit.log.2")));
+        assertTrue(Files.exists(auditFile.resolveSibling("audit.log.3")));
+        assertFalse(Files.exists(auditFile.resolveSibling("audit.log.4")),
+                "Oldest backup must be discarded once maxBackups slots are full");
+    }
+
+    @Test
+    void constructorShouldRejectMaxBackupsLessThanOne() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new AuditLogger(auditFile, 1024L, 0, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> new AuditLogger(auditFile, 1024L, -1, false));
     }
 }

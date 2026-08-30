@@ -6,16 +6,12 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Predicate;
 
 public interface ContactRepository {
 
     Optional<Contact> findById(UUID id);
 
     List<Contact> findAll();
-
-    // Search by predicate (used by service/strategies)
-    List<Contact> findWhere(Predicate<Contact> predicate);
 
     // Full-text search (name, email, phone number)
     List<Contact> fullTextSearch(String query);
@@ -33,8 +29,12 @@ public interface ContactRepository {
     // Batch operations
     List<UUID> deleteAllById(List<UUID> ids);
 
-    // Synchronization with disk (for file implementation)
-    void reload();
+    /**
+     * Persists a batch of contacts atomically. Either every contact in the
+     * batch is saved, or none of them is. Returns the input list unchanged
+     * for caller convenience.
+     */
+    List<Contact> saveAll(List<Contact> contacts);
 
     void flush();
 }

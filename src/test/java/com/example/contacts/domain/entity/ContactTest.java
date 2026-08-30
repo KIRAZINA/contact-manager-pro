@@ -37,6 +37,14 @@ class ContactTest {
         assertThrows(ValidationException.class, () -> c.removePhone(new PhoneNumber("0671234567")));
     }
 
+    @Test
+    void removingLastEmailShouldThrowException() {
+        Contact c = Contact.createNew("Ivan", "Petrenko",
+                List.of(), List.of(new Email("ivan@test.com")), null);
+
+        assertThrows(ValidationException.class, () -> c.removeEmail(new Email("ivan@test.com")));
+    }
+
     /**
      * Verifies Issue 3.3 fix: getPhones/getEmails return true immutable snapshots
      * (List.copyOf) — changes to the returned list must not affect the contact.

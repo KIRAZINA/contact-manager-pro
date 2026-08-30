@@ -4,10 +4,11 @@ import com.example.contacts.command.CreateContactCommand;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
-import com.example.contacts.repository.ContactRepository;
-import com.example.contacts.repository.FileContactRepository;
+import com.example.contacts.repository.SqliteContactRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -16,15 +17,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommandManagerTest {
 
-    private ContactRepository repo;
+    @TempDir
+    Path tempDir;
+
+    private SqliteContactRepository repo;
     private CommandManager manager;
 
     @BeforeEach
     void setup() {
-        // Test file in target/test-contacts.csv
-        Path testFile = Path.of("target", "test-contacts.csv");
-        repo = new FileContactRepository(testFile);
+        Path dbPath = tempDir.resolve("command-manager-test.db");
+        repo = new SqliteContactRepository(dbPath.toString());
         manager = new CommandManager();
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (repo != null) {
+            repo.close();
+        }
     }
 
     @Test

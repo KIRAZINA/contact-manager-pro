@@ -55,6 +55,15 @@ Desktop.ini
 *.db-shm
 *.db-wal
 contacts.csv
+contacts_export.csv
+
+# === Tool-side artifacts ===
+.jqwik-database
+
+# === Architecture Documentation ===
+ARCHITECTURE.md
+Architectural Review & Critical Analysis.md
+PROJECT_ARCHITECTURE*.md
 
 # === Architecture Documentation ===
 ARCHITECTURE.md

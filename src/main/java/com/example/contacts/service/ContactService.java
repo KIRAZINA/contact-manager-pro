@@ -3,14 +3,31 @@ package com.example.contacts.service;
 import com.example.contacts.command.*;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.enum_.ContactStatus;
+import com.example.contacts.exception.ExportException;
+import com.example.contacts.exception.ImportException;
+import com.example.contacts.exception.ValidationException;
 import com.example.contacts.repository.ContactRepository;
+import com.example.contacts.util.ContactCsvCodec;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Application Service: facade for the controller.
@@ -102,10 +119,6 @@ public final class ContactService {
         return repo.findAll().stream().sorted(comparator).toList();
     }
 
-    public List<Contact> filterContacts(Predicate<Contact> predicate) {
-        return repo.findWhere(predicate);
-    }
-
     // ---------- Batch operations ----------
 
     public List<UUID> deleteContacts(List<UUID> ids) {
@@ -113,10 +126,6 @@ public final class ContactService {
     }
 
     // ---------- Persistence ----------
-
-    public void reload() {
-        repo.reload();
-    }
 
     public void flush() {
         repo.flush();
@@ -130,4 +139,150 @@ public final class ContactService {
         return commandManager.getRedoStackSize();
     }
 
+    // ---------- Bulk import / export ----------
+
+    /**
+     * Reads a CSV file at the given path, validates and dedups the rows, and
+     * executes a single {@link BulkImportContactsCommand} for the accepted
+     * batch. Returns the import report.
+     *
+     * <p>System-level failures (file missing, missing/empty header) throw
+     * {@link ImportException}. Row-level validation failures and duplicates
+     * do not throw — they appear in the returned report. An empty accepted
+     * batch is a valid report with {@code accepted=0}, not a system failure.
+     */
+    public ImportReport importContacts(Path csvFile) {
+        if (!Files.exists(csvFile)) {
+            throw new ImportException("File not found: " + csvFile);
+        }
+
+        List<String> lines;
+        try {
+            lines = Files.readAllLines(csvFile, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new ImportException("Failed to read file: " + csvFile, e);
+        }
+        // Strip optional UTF-8 BOM on the very first line.
+        if (!lines.isEmpty() && lines.get(0).startsWith("\uFEFF")) {
+            lines = new ArrayList<>(lines);
+            lines.set(0, lines.get(0).substring(1));
+        }
+
+        if (lines.isEmpty()) {
+            throw new ImportException("Empty file (no header): " + csvFile);
+        }
+        String header = lines.get(0).trim();
+        if (!header.equalsIgnoreCase(ContactCsvCodec.HEADER)) {
+            throw new ImportException("Missing or invalid header. Expected: "
+                    + ContactCsvCodec.HEADER);
+        }
+
+        List<ImportReport.RowSkip> skippedRows = new ArrayList<>();
+        List<Contact> accepted = new ArrayList<>();
+        List<ImportReport.Duplicate> dupsWithin = new ArrayList<>();
+        List<ImportReport.Duplicate> dupsAgainst = new ArrayList<>();
+
+        Set<String> seenKeys = new HashSet<>();
+        // Index of existing contacts for the against-existing pass.
+        Map<String, String> existingKeyToId = BulkImportContactsCommand.indexByKey(repo.findAll());
+
+        int rowNumber = 0; // header is row 0; data starts at row 1
+        for (String line : lines.subList(1, lines.size())) {
+            rowNumber++;
+            if (line.isBlank()) continue;
+
+            Contact contact;
+            try {
+                contact = parseRowToContact(line);
+            } catch (ValidationException e) {
+                skippedRows.add(new ImportReport.RowSkip(rowNumber, e.getMessage()));
+                continue;
+            }
+
+            String key = DedupKeyExtractor.key(contact);
+            // The Contact invariant guarantees key != null here, but stay null-safe.
+            if (key == null) {
+                skippedRows.add(new ImportReport.RowSkip(rowNumber, "no contact key (no phone/email)"));
+                continue;
+            }
+
+            // A key is "claimed" by the first row in the file that carries it,
+            // regardless of whether that row is accepted or rejected. Subsequent
+            // rows with the same key are within-file duplicates.
+            if (seenKeys.contains(key)) {
+                dupsWithin.add(new ImportReport.Duplicate(key, "(earlier row in this file)"));
+                continue;
+            }
+            // First occurrence: check against the existing DB.
+            String existingId = existingKeyToId.get(key);
+            if (existingId != null) {
+                dupsAgainst.add(new ImportReport.Duplicate(key, existingId));
+                seenKeys.add(key); // still claims the key for later rows
+                continue;
+            }
+
+            seenKeys.add(key);
+            accepted.add(contact);
+        }
+
+        ImportReport report = new ImportReport(accepted, skippedRows, dupsWithin, dupsAgainst);
+        BulkImportContactsCommand cmd = new BulkImportContactsCommand(repo, accepted, report);
+        commandManager.executeCommand(cmd);
+        return report;
+    }
+
+    private Contact parseRowToContact(String line) {
+        ContactCsvCodec.Row row = ContactCsvCodec.parseRow(line);
+        List<com.example.contacts.domain.value.PhoneNumber> phones = ContactCsvCodec.parsePhones(row.phonesRaw());
+        List<com.example.contacts.domain.value.Email> emails = ContactCsvCodec.parseEmails(row.emailsRaw());
+        com.example.contacts.domain.value.Address address = ContactCsvCodec.parseAddress(row.addressRaw());
+        LocalDateTime now = LocalDateTime.now();
+        return new Contact(UUID.randomUUID(), row.firstName(), row.lastName(),
+                phones, emails, address, now, now, ContactStatus.ACTIVE);
+    }
+
+    /**
+     * Writes all contacts to {@code destination} in the shared 5-field CSV
+     * schema. Returns the number of contacts written.
+     *
+     * <p>Refuses to overwrite an existing file with the same path; this is
+     * the same class of guard as the audit log rotation policy — never
+     * silently destroy prior data on a write. Atomic via write-tmp + rename.
+     */
+    public int exportContacts(Path destination) {
+        if (Files.exists(destination)) {
+            throw new ExportException(destination + " already exists — move or delete it before exporting again");
+        }
+
+        List<Contact> all = repo.findAll();
+        Path tmp = destination.resolveSibling(destination.getFileName().toString() + ".tmp");
+        try (BufferedWriter writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            writer.write(ContactCsvCodec.HEADER);
+            writer.newLine();
+            for (Contact contact : all) {
+                ContactCsvCodec.Row row = new ContactCsvCodec.Row(
+                        contact.getFirstName(),
+                        contact.getLastName(),
+                        ContactCsvCodec.joinMulti(contact.getPhones().stream()
+                                .map(com.example.contacts.domain.value.PhoneNumber::normalized)
+                                .collect(Collectors.toList())),
+                        ContactCsvCodec.joinMulti(contact.getEmails().stream()
+                                .map(com.example.contacts.domain.value.Email::normalized)
+                                .collect(Collectors.toList())),
+                        ContactCsvCodec.encodeAddress(contact.getAddress().orElse(null))
+                );
+                writer.write(ContactCsvCodec.encodeRow(row));
+                writer.newLine();
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("Export write failed: " + tmp, e);
+        }
+        try {
+            Files.move(tmp, destination, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new RuntimeException("Export rename failed: " + destination, e);
+        }
+        return all.size();
+    }
 }

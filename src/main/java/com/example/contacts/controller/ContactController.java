@@ -1,9 +1,11 @@
 package com.example.contacts.controller;
 
+import com.example.contacts.command.ImportReport;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.enum_.ContactStatus;
 import com.example.contacts.service.ContactService;
 
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
@@ -87,12 +89,18 @@ public final class ContactController {
 
     // ---------- Persistence ----------
 
-    public void reload() {
-        service.reload();
-    }
-
     public void flush() {
         service.flush();
+    }
+
+    // ---------- Bulk import / export ----------
+
+    public ImportReport importContacts(Path csvFile) {
+        return service.importContacts(csvFile);
+    }
+
+    public int exportContacts(Path destination) {
+        return service.exportContacts(destination);
     }
 
     public int getUndoStackSize() { return service.getUndoStackSize(); }

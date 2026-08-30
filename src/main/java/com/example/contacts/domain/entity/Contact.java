@@ -267,19 +267,4 @@ public final class Contact {
             this.updatedAt = createdAt;
         }
     }
-
-    // --------- Convenient comparators ---------
-
-    public static Comparator<Contact> comparingByName() {
-        return Comparator.comparing(Contact::getLastName, String.CASE_INSENSITIVE_ORDER)
-                .thenComparing(Contact::getFirstName, String.CASE_INSENSITIVE_ORDER);
-    }
-
-    public static Comparator<Contact> comparingByCreatedAtAsc() {
-        return Comparator.comparing(Contact::getCreatedAt);
-    }
-
-    public static Comparator<Contact> comparingByUpdatedAtDesc() {
-        return Comparator.comparing(Contact::getUpdatedAt).reversed();
-    }
 }

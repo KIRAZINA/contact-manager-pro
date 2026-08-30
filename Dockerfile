@@ -12,17 +12,21 @@ FROM eclipse-temurin:17-jre
 # -------------------------------------------------------
 
 WORKDIR /app
-
 COPY --from=build /build/target/contact-manager-pro.jar ./contact-manager-pro.jar
 
-# Persist the SQLite database and audit log across container restarts.
-# Mount a host directory here: -v /host/data:/app/data
-# The application writes contacts.db and audit.log to /app by default.
-VOLUME ["/app"]
+# All runtime-mutable files (contacts.db + -wal/-shm, audit.log + .1/.2/.3,
+# contacts_export.csv, user-supplied import CSVs, the legacy contacts.csv
+# and its .bak rename) live under /app/data. Setting WORKDIR here makes
+# user.dir resolve to /app/data at runtime, so Path.of("contacts.db")
+# in the source lands in this directory. The bind mount documented in
+# the README (-v /host/path:/app/data) therefore covers every runtime
+# file the app produces or consumes, instead of being silently inert
+# with the app writing into the container's writable layer.
+RUN mkdir -p /app/data
+WORKDIR /app/data
 
-# Issue 9.1 — Health check: verifies the JVM process is alive by checking
-# that the SQLite database file was created (i.e., the app initialised fully).
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD test -f /app/contacts.db || exit 1
+# Note: container runs as root by default. See README "Docker — Security
+# stance" for the rationale; this is a local dev tool, no production
+# isolation requirements.
 
-ENTRYPOINT ["java", "-jar", "contact-manager-pro.jar"]
+ENTRYPOINT ["java", "-jar", "/app/contact-manager-pro.jar"]

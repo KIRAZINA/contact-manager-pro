@@ -90,26 +90,6 @@ class SqliteContactRepositoryTest {
     }
 
     @Test
-    void reloadAndDurabilityAcrossInstances() {
-        Contact c = Contact.createNew("Anna", "Koval",
-                List.of(new PhoneNumber("0931112233")),
-                List.of(new Email("anna@test.com")), null);
-
-        repo.save(c);
-        repo.flush();
-
-        // Create a completely new repository instance pointing to the same file
-        try (SqliteContactRepository repo2 = new SqliteContactRepository(dbPath)) {
-            Optional<Contact> loaded = repo2.findById(c.getId());
-            assertTrue(loaded.isPresent());
-            assertEquals("Anna", loaded.get().getFirstName());
-
-            // reload is a no-op but calling it should not cause any exceptions
-            assertDoesNotThrow(() -> repo2.reload());
-        }
-    }
-
-    @Test
     void deleteByIdShouldRemoveRecord() {
         Contact c = Contact.createNew("Petro", "Ivanenko",
                 List.of(new PhoneNumber("0509876543")),

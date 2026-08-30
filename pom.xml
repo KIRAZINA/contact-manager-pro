@@ -36,6 +36,14 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Property-based testing (domain layer) -->
+        <dependency>
+            <groupId>net.jqwik</groupId>
+            <artifactId>jqwik</artifactId>
+            <version>1.9.3</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- SQLite embedded database — replaces CSV persistence (Issue 4.x) -->
         <dependency>
             <groupId>org.xerial</groupId>

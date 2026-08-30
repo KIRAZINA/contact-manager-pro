@@ -1,12 +1,16 @@
 package com.example.contacts.view;
 
+import com.example.contacts.command.ImportReport;
 import com.example.contacts.controller.ContactController;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.factory.ContactFactory;
 import com.example.contacts.domain.value.Address;
 import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
+import com.example.contacts.exception.ExportException;
+import com.example.contacts.exception.ImportException;
 
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -46,6 +50,8 @@ public final class ConsoleView {
                 case "7" -> undo();
                 case "8" -> redo();
                 case "9" -> running = false;
+                case "i" -> importContacts();
+                case "e" -> exportContacts();
                 default -> System.out.println("Unknown command");
             }
         }
@@ -62,6 +68,8 @@ public final class ConsoleView {
         System.out.println("6. Restore contact");
         System.out.println("7. Undo");
         System.out.println("8. Redo");
+        System.out.println("i. Import contacts from CSV");
+        System.out.println("e. Export contacts to CSV");
         System.out.println("9. Exit");
         System.out.print("Select an action: ");
     }
@@ -135,53 +143,87 @@ public final class ConsoleView {
     }
 
     private void deleteContact() {
-        System.out.print("Enter contact ID to delete: ");
-        String idRaw = scanner.nextLine();
-        try {
-            UUID id = UUID.fromString(idRaw);
-            Optional<Contact> contact = controller.getContact(id);
-            if (contact.isPresent()) {
-                controller.deleteContact(contact.get());
-                System.out.println("Contact deleted (ID: " + id + ")");
-            } else {
-                System.out.println("No contact found with this ID");
-            }
-        } catch (IllegalArgumentException e) {
-            System.out.println("Invalid UUID format");
+        UUID id = promptForUuid("Enter contact ID to delete: ");
+        if (id == null) return;
+        Optional<Contact> contact = controller.getContact(id);
+        if (contact.isPresent()) {
+            controller.deleteContact(contact.get());
+            System.out.println("Contact deleted (ID: " + id + ")");
+        } else {
+            System.out.println("No contact found with this ID");
         }
     }
 
     private void archiveContact() {
-        System.out.print("Contact ID for archiving: ");
-        String idRaw = scanner.nextLine();
-        try {
-            UUID id = UUID.fromString(idRaw);
-            Optional<Contact> contact = controller.getContact(id);
-            if (contact.isPresent()) {
-                controller.archiveContact(contact.get());
-                System.out.println("Contact archived");
-            } else {
-                System.out.println("Contact not found");
-            }
-        } catch (IllegalArgumentException e) {
-            System.out.println("Incorrect UUID");
+        UUID id = promptForUuid("Contact ID for archiving: ");
+        if (id == null) return;
+        Optional<Contact> contact = controller.getContact(id);
+        if (contact.isPresent()) {
+            controller.archiveContact(contact.get());
+            System.out.println("Contact archived");
+        } else {
+            System.out.println("Contact not found");
         }
     }
 
     private void restoreContact() {
-        System.out.print("Contact ID for recovery: ");
-        String idRaw = scanner.nextLine();
-        try {
-            UUID id = UUID.fromString(idRaw);
-            Optional<Contact> contact = controller.getContact(id);
-            if (contact.isPresent()) {
-                controller.restoreContact(contact.get());
-                System.out.println("Contact restored");
-            } else {
-                System.out.println("Contact not found");
+        UUID id = promptForUuid("Contact ID for recovery: ");
+        if (id == null) return;
+        Optional<Contact> contact = controller.getContact(id);
+        if (contact.isPresent()) {
+            controller.restoreContact(contact.get());
+            System.out.println("Contact restored");
+        } else {
+            System.out.println("Contact not found");
+        }
+    }
+
+    /**
+     * Prompts for a UUID, re-prompting on invalid input until either a valid
+     * UUID is entered or input is exhausted. Returns {@code null} if the user
+     * provides no further input.
+     */
+    private UUID promptForUuid(String prompt) {
+        while (true) {
+            System.out.print(prompt);
+            if (!scanner.hasNextLine()) return null;
+            String raw = scanner.nextLine().trim();
+            if (raw.isEmpty()) return null;
+            try {
+                return UUID.fromString(raw);
+            } catch (IllegalArgumentException e) {
+                System.out.println("Invalid UUID format — please try again.");
             }
-        } catch (IllegalArgumentException e) {
-            System.out.println("Incorrect UUID");
+        }
+    }
+
+    private void importContacts() {
+        System.out.print("CSV file path to import: ");
+        if (!scanner.hasNextLine()) return;
+        String raw = scanner.nextLine().trim();
+        if (raw.isEmpty()) {
+            System.out.println("Import cancelled.");
+            return;
+        }
+        try {
+            ImportReport report = controller.importContacts(Path.of(raw));
+            System.out.println("Import complete: " + report.summary());
+            if (!report.getSkippedRows().isEmpty()) {
+                System.out.println("Skipped rows:");
+                report.getSkippedRows().forEach(rs ->
+                        System.out.println("  row " + rs.rowNumber() + ": " + rs.reason()));
+            }
+        } catch (ImportException e) {
+            System.out.println("Import failed: " + e.getMessage());
+        }
+    }
+
+    private void exportContacts() {
+        try {
+            int written = controller.exportContacts(Path.of("contacts_export.csv"));
+            System.out.println("Exported " + written + " contact(s) to contacts_export.csv");
+        } catch (ExportException e) {
+            System.out.println("Export refused: " + e.getMessage());
         }
     }
 

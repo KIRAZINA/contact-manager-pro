@@ -26,6 +26,7 @@ import com.example.contacts.repository.IdempotencyRepository;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 import io.javalin.http.sse.SseHandler;
+import io.javalin.http.staticfiles.Location;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,7 +35,9 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
@@ -66,6 +69,8 @@ public final class ContactApiServer {
     private final ObjectMapper mapper;
     /** Serializes check-execute-store for keyed POSTs so concurrent retries cannot double-create. */
     private final Object idempotencyLock = new Object();
+    private final String indexHtml;
+    private final String swaggerHtml;
     private Javalin app;
 
     public ContactApiServer(ContactController controller,
@@ -76,6 +81,8 @@ public final class ContactApiServer {
         this.idempotencyRepository = idempotencyRepository;
         this.auditLogger = auditLogger;
         this.configuredPort = port;
+        this.indexHtml = loadClasspathResource("/public/index.html");
+        this.swaggerHtml = loadClasspathResource("/public/swagger.html");
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
@@ -84,8 +91,12 @@ public final class ContactApiServer {
 
     public synchronized void start() {
         if (app != null) return;
-        app = Javalin.create();
+        app = Javalin.create(config -> config.staticFiles.add("/public", Location.CLASSPATH));
         registerExceptionHandlers();
+        // Embedded web dashboard + Swagger UI (classpath /public assets).
+        app.get("/", ctx -> ctx.html(indexHtml));
+        app.get("/docs", ctx -> ctx.html(swaggerHtml));
+        app.get("/swagger-ui", ctx -> ctx.redirect("/docs"));
         // Batch-delete/import registered before /{id} routes so literal segments win.
         app.post("/api/v1/contacts/batch-delete", this::handleBatchDelete);
         app.post("/api/v1/contacts/import", this::handleImport);
@@ -408,6 +419,17 @@ public final class ContactApiServer {
     }
 
     // ---------- Helpers ----------
+
+    private static String loadClasspathResource(String path) {
+        try (InputStream in = ContactApiServer.class.getResourceAsStream(path)) {
+            if (in == null) {
+                throw new IllegalStateException("Missing classpath resource: " + path);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load classpath resource: " + path, e);
+        }
+    }
 
     private UUID parseId(Context ctx) {
         return UUID.fromString(ctx.pathParam("id"));

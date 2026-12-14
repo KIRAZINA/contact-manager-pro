@@ -1,6 +1,6 @@
 # Contact Manager Pro
 
-A fast, lightweight console-based contact manager built with Java 17. It uses an MVC-style architecture, the Command pattern for undo/redo support, an embedded SQLite database for secure transactional storage, and JSON Lines for structured logging. An optional REST HTTP API (Javalin) exposes the same operations, including point-in-time snapshots, dry-run import, HTTP undo/redo, a real-time audit stream, and an OpenAPI document.
+A fast, lightweight console-based contact manager built with Java 17. It uses an MVC-style architecture, the Command pattern for undo/redo support, an embedded SQLite database for secure transactional storage, and JSON Lines for structured logging. An optional REST HTTP API (Javalin) exposes the same operations, including point-in-time snapshots, dry-run import, HTTP undo/redo, a real-time audit stream, and an OpenAPI document. The same server also embeds a zero-build web dashboard (vanilla HTML/CSS/JS, no Node.js) and a Swagger UI page.
 
 ## Features
 - **Full CRUD operations**: Create, edit, view, search, delete, archive, and restore contacts, plus filtering (by status or created-date range), sorting (last name / first name / created date), and batch deletion of multiple contacts by ID.
@@ -44,8 +44,15 @@ java -jar target/contact-manager-pro.jar --hybrid   # console + API together
 
 All routes share the console's domain rules, command execution, undo/redo, and auditing — there are no unaudited write paths. Errors are RFC 9457 Problem Details (`application/problem+json`); validation failures (422) carry per-field `violations`.
 
+On top of the JSON API, the server embeds two static web UIs (served from the JAR's classpath `public/` folder — no Node.js build step, no extra dependencies):
+
+- **Web Dashboard — `http://localhost:8080/`**: a single-page UI (vanilla HTML/CSS/JS with `fetch` + `EventSource`) showcasing every capability live: server health and SSE connection badges, HTTP Undo/Redo with stack sizes, contact search/filter/sort with ETag-aware Edit (plus a stale-ETag demo button that triggers the RFC 9457 412 banner), create flow with optional `Idempotency-Key` (generate/replay buttons demonstrate idempotent `201` replay vs `409` mismatch), the `asOf` time-travel inspector, the dry-run CSV import sandbox, and the real-time SSE audit feed (it also streams CLI mutations while running in `--hybrid` mode). All API errors render in a structured Problem Details viewer.
+- **Swagger UI — `http://localhost:8080/docs`** (alias: `GET /swagger-ui` → redirect): loads `swagger-ui-dist@5` from CDN and renders the API from `/api/v1/openapi.json` with deep-linking. If the CDN is unreachable, the page links directly to the raw OpenAPI JSON.
+
 | Method & path | Description |
 |---|---|
+| `GET /` | Embedded web dashboard (`public/index.html`, static hosting from classpath) |
+| `GET /docs` · `GET /swagger-ui` | Swagger UI page (`public/swagger.html`); `/swagger-ui` redirects to `/docs` |
 | `GET /api/v1/health` | `{"status":"UP","version":"1.0-SNAPSHOT"}` |
 | `GET /api/v1/contacts` | List contacts; filters `q`, `status`, `from`/`to` (created-date range), `sortBy` (`firstName`/`lastName`/`createdAt`) |
 | `POST /api/v1/contacts` | Create (201 + `Location` + `ETag`); optional `Idempotency-Key` header makes retries replay-safe |
@@ -99,7 +106,7 @@ java -jar target/contact-manager-pro.jar
 ```
 
 ### Run Tests
-To run all 170 tests (unit, repository, integration, HTTP API, and console-view tests):
+To run all 172 tests (unit, repository, integration, HTTP API, and console-view tests):
 ```bash
 mvn test
 ```

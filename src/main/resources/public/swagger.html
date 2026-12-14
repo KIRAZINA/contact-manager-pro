@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Contact Manager Pro — API Docs (Swagger UI)</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .topbar {
+      display: flex; align-items: center; gap: 1rem;
+      padding: 0.6rem 1.25rem; background: #101828; color: #fff;
+    }
+    .topbar .brand { font-weight: 700; letter-spacing: .02em; }
+    .topbar a { color: #84adff; text-decoration: none; font-size: .92rem; }
+    .topbar a:hover { text-decoration: underline; }
+    .topbar .spacer { flex: 1; }
+    .swagger-ui .topbar { display: none; }
+  </style>
+</head>
+<body>
+  <nav class="topbar">
+    <span class="brand">Contact Manager Pro</span>
+    <a href="/">&#8592; Live Dashboard</a>
+    <span class="spacer"></span>
+    <a href="/api/v1/openapi.json">OpenAPI JSON</a>
+  </nav>
+
+  <div id="swagger-ui"></div>
+
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
+  <script>
+    window.onload = function () {
+      SwaggerUIBundle({
+        url: "/api/v1/openapi.json",
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        presets: [
+          SwaggerUIBundle.presets.apis,
+          SwaggerUIStandalonePreset
+        ],
+        layout: "StandaloneLayout"
+      });
+    };
+  </script>
+  <noscript>
+    <p style="padding:1rem">
+      Swagger UI needs JavaScript. The raw OpenAPI document is available at
+      <a href="/api/v1/openapi.json">/api/v1/openapi.json</a>.
+    </p>
+  </noscript>
+</body>
+</html>

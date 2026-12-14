@@ -459,4 +459,40 @@ class ContactApiIntegrationTest {
         assertTrue(raw.contains("Idempotency-Key"), raw);
         assertTrue(raw.contains("application/problem+json"), raw);
     }
+
+    private HttpResponse<String> sendAbsolute(String path) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + server.port() + path))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void dashboardRootServesIndexHtml() throws Exception {
+        HttpResponse<String> response = sendAbsolute("/");
+        assertEquals(200, response.statusCode());
+        assertTrue(header(response, "Content-Type").contains("text/html"),
+                "expected text/html, got: " + header(response, "Content-Type"));
+        assertTrue(response.body().contains("Contact Manager Pro"), "dashboard title present");
+        assertTrue(response.body().contains("/api/v1/audit/stream"),
+                "dashboard wires the SSE audit stream");
+    }
+
+    @Test
+    void docsServesSwaggerUiAndSwaggerUiAliasRedirects() throws Exception {
+        HttpResponse<String> response = sendAbsolute("/docs");
+        assertEquals(200, response.statusCode());
+        assertTrue(header(response, "Content-Type").contains("text/html"),
+                "expected text/html, got: " + header(response, "Content-Type"));
+        assertTrue(response.body().contains("/api/v1/openapi.json"),
+                "Swagger UI must point at the OpenAPI document");
+        assertTrue(response.body().contains("SwaggerUIBundle"), "Swagger UI bundle initialized");
+
+        HttpResponse<String> alias = sendAbsolute("/swagger-ui");
+        assertEquals(302, alias.statusCode());
+        assertTrue(header(alias, "Location").endsWith("/docs"),
+                "expected redirect to /docs, got: " + header(alias, "Location"));
+    }
 }

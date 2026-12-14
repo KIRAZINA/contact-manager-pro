@@ -3,11 +3,31 @@
 A fast, lightweight console-based contact manager built with Java 17. It uses an MVC-style architecture, the Command pattern for undo/redo support, an embedded SQLite database for secure transactional storage, and JSON Lines for structured logging.
 
 ## Features
-- **Full CRUD operations**: Create, view, search, delete, archive, and restore contacts.
-- **Session-Scoped Undo/Redo**: Revert or reapply mutations during the current session (capped at 1000 items to keep memory clean).
+- **Full CRUD operations**: Create, edit, view, search, delete, archive, and restore contacts, plus filtering (by status or created-date range), sorting (last name / first name / created date), and batch deletion of multiple contacts by ID.
+- **Session-Scoped Undo/Redo for every mutation**: Create, update, delete, archive, restore, bulk CSV import, and batch delete all execute as commands — each user action is exactly one undo/redo step (capped at 1000 items to keep memory clean) and produces exactly one JSON-Lines audit entry. There are no unaudited write paths.
 - **SQLite Persistence**: Replaces simple files with fully ACID-compliant embedded relational storage (`contacts.db`) in WAL mode.
 - **JSON Lines Logging**: Generates structured audit trails (`audit.log`) with automatic numbered rotation — when the log exceeds 10 MB, generations are shifted (`audit.log.1` → `audit.log.2` → `audit.log.3`) and the oldest is dropped.
 - **CSV Import**: Automatically detects existing legacy `contacts.csv` files on first boot, migrates data to SQLite, and moves the old CSV to `contacts.csv.bak`.
+
+## Console Commands
+
+| Key | Action |
+|---|---|
+| `1` | Add contact |
+| `2` | List contacts |
+| `3` | Search (substring over name, phones, and emails) |
+| `4` | Delete contact by ID |
+| `5` | Archive contact |
+| `6` | Restore contact |
+| `7` | Undo last action |
+| `8` | Redo last undone action |
+| `9` | Exit |
+| `u` | Edit contact — blank input keeps the current value; for the address, `clear` or `-` removes it; archived contacts cannot be edited |
+| `f` | Filter contacts — `1` by status (`ACTIVE`/`ARCHIVED`), `2` by created-date range (`YYYY-MM-DD`; blank bound = open-ended) |
+| `s` | Sort contacts — by last name, first name, or created date |
+| `b` | Batch delete — comma-separated contact IDs (blank cancels); the whole batch is one undoable, audited action |
+| `i` | Import contacts from a CSV file (validated and deduplicated; rejected rows are reported) |
+| `e` | Export all contacts to `contacts_export.csv` (refuses to overwrite an existing file) |
 
 ## Architecture
 The project follows a standard MVC structure combined with the Command pattern for mutations:
@@ -38,7 +58,7 @@ java -jar target/contact-manager-pro.jar
 ```
 
 ### Run Tests
-To run all 101 tests (unit, repository, integration):
+To run all 155 tests (unit, repository, integration, and console-view tests):
 ```bash
 mvn test
 ```
@@ -74,7 +94,7 @@ The container runs as root by default (no `USER` directive in the Dockerfile). T
 ### Why the Dockerfile is multi-stage
 The build stage uses `maven:3.9-eclipse-temurin-17` (~600 MB) to compile and package the fat JAR. The runtime stage uses `eclipse-temurin:17-jre` (~250 MB), copying only the built JAR. The size difference is real, not cargo-culted: shipping the JDK and the full Maven cache in the runtime image would add ~400 MB of unused binaries to every `docker pull`. The `target/contact-manager-pro.jar` is the only artifact that crosses the stage boundary.
 
-The build context is scoped with `COPY pom.xml ./` and `COPY src ./src` rather than `COPY . .`, which keeps the existing `audit.log` and `contacts.csv` artifacts in the working directory out of the build context without needing a `.dockerignore` file. If the Dockerfile is later simplified to `COPY . .`, a `.dockerignore` will be needed; this is a known deferred decision, not an unstated one.
+The build context is scoped with `COPY pom.xml ./` and `COPY src ./src` rather than `COPY . .`, so runtime artifacts from the working directory never enter the image; a `.dockerignore` additionally excludes `target/`, `.git/`, IDE directories, and `audit.log` from the context.
 
 ## Notes
 - Database and audit log files are generated automatically in the current execution folder.
@@ -86,7 +106,7 @@ The build context is scoped with `COPY pom.xml ./` and `COPY src ./src` rather t
 This is a single-user embedded-SQLite console tool. The following choices are deliberate and not planned to change:
 
 - **Single shared JDBC connection** (`SqliteContactRepository`): connection pooling and statement caching solve problems this tool doesn't have. WAL mode gives durability without them.
-- **No service-level transaction demarcation** beyond the batch-delete path: every other write is a single statement that commits atomically on its own.
+- **No service-level transaction demarcation** beyond the transactional batch paths (bulk import via `saveAll`, batch delete/import-undo via `deleteAllById`): every other write is a single statement that commits atomically on its own.
 - **`ValidationException` is unchecked** and carries both parse and business-rule errors: checked exceptions would force ceremonial `throws` clauses through five layers for no functional gain at this scale.
 - **`Command` holds a direct repository reference** rather than receiving it via DI: standard for the Command pattern at this scale; the dependency graph is small and explicit.
 - **CSV import is one-shot and read-only**: the legacy `FileContactRepository` was removed; a small one-shot `CsvImporter` reads the legacy 9-field schema at first boot, the file is renamed to `.bak`, and SQLite is the only supported storage from then on.

@@ -4,6 +4,7 @@ import com.example.contacts.controller.ContactController;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
+import com.example.contacts.observer.AuditLogger;
 import com.example.contacts.repository.SqliteContactRepository;
 import com.example.contacts.service.CommandManager;
 import com.example.contacts.service.ContactService;
@@ -17,6 +18,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.List;
@@ -38,6 +40,7 @@ class ConsoleViewTest {
     private ByteArrayOutputStream capturedOut;
     private SqliteContactRepository repo;
     private ContactController controller;
+    private Path auditLogPath;
 
     @BeforeEach
     void setup() {
@@ -47,8 +50,12 @@ class ConsoleViewTest {
         System.setOut(new PrintStream(capturedOut, true, StandardCharsets.UTF_8));
         repo = new SqliteContactRepository(tempDir.resolve("view-test.db").toString());
         // Shared controller (hence shared CommandManager) across simulated runs
-        // within a test, mirroring Application's single wiring.
-        controller = new ContactController(new ContactService(repo, new CommandManager()));
+        // within a test, mirroring Application's single wiring. An AuditLogger
+        // is attached (console echo off) so tests can verify audit entries.
+        CommandManager commandManager = new CommandManager();
+        auditLogPath = tempDir.resolve("audit.log");
+        commandManager.setLogger(new AuditLogger(auditLogPath, false));
+        controller = new ContactController(new ContactService(repo, commandManager));
     }
 
     @AfterEach
@@ -213,6 +220,36 @@ class ConsoleViewTest {
         assertTrue(out.contains("Deleted 2 contact(s)."), "got:\n" + out);
         assertEquals(1, repo.findAll().size());
         assertEquals(c3.getId(), repo.findAll().get(0).getId());
+    }
+
+    @Test
+    void batchDeleteIsAuditedAndUndoableAndRedoable() throws Exception {
+        Contact c1 = seed("One", "First", "0671111111", null);
+        Contact c2 = seed("Two", "Second", "0672222222", null);
+        Contact c3 = seed("Three", "Third", "0673333333", null);
+
+        String out = runWithInput("b\n" + c1.getId() + ", " + c2.getId() + "\n9\n");
+        assertTrue(out.contains("Deleted 2 contact(s)."), "got:\n" + out);
+        assertEquals(1, repo.findAll().size());
+
+        // Batch delete runs through CommandManager: exactly one EXECUTE audit entry.
+        String audit = Files.readString(auditLogPath);
+        assertTrue(audit.contains("\"action\":\"EXECUTE\""), audit);
+        assertTrue(audit.contains("\"command\":\"BulkDeleteContactsCommand\""), audit);
+        assertTrue(audit.contains("Bulk-deleting 2 contact(s)"), audit);
+
+        // Undo via "7" restores both contacts (single undo step for the batch).
+        runWithInput("7\n9\n");
+        assertEquals(3, repo.findAll().size());
+
+        // Redo via "8" deletes them again.
+        runWithInput("8\n9\n");
+        assertEquals(1, repo.findAll().size());
+        assertEquals(c3.getId(), repo.findAll().get(0).getId());
+
+        String finalAudit = Files.readString(auditLogPath);
+        assertTrue(finalAudit.contains("\"action\":\"UNDO\""), finalAudit);
+        assertTrue(finalAudit.contains("\"action\":\"REDO\""), finalAudit);
     }
 
     @Test

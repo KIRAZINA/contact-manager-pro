@@ -122,7 +122,9 @@ public final class ContactService {
     // ---------- Batch operations ----------
 
     public List<UUID> deleteContacts(List<UUID> ids) {
-        return repo.deleteAllById(ids);
+        BulkDeleteContactsCommand cmd = new BulkDeleteContactsCommand(repo, ids);
+        commandManager.executeCommand(cmd);
+        return cmd.deletedIds();
     }
 
     // ---------- Persistence ----------

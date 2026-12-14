@@ -4,7 +4,6 @@ import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.repository.ContactRepository;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,20 +57,6 @@ public final class BulkImportContactsCommand implements Command {
 
     public ImportReport getReport() {
         return report;
-    }
-
-    /**
-     * Dedup helper: returns the set of dedup keys for a collection of contacts
-     * (ignoring any contact that has no key, which by the Contact invariant
-     * is none — but the helper stays null-safe).
-     */
-    public static Set<String> keysFor(List<Contact> contacts) {
-        Set<String> keys = new HashSet<>();
-        for (Contact c : contacts) {
-            String k = DedupKeyExtractor.key(c);
-            if (k != null) keys.add(k);
-        }
-        return keys;
     }
 
     /**

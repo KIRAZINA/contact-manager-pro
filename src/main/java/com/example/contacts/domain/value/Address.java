@@ -67,10 +67,6 @@ public record Address(String street, String city, String region,
     }
 
 
-    private static String nonNull(String s) {
-        return s == null ? "" : s;
-    }
-
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;

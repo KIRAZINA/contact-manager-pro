@@ -5,6 +5,7 @@
 /pom.xml.versionsBackup
 /logs/
 *.log
+*.log.*
 
 # === IntelliJ IDEA ===
 .idea/

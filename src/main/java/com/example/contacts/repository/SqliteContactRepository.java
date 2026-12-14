@@ -88,6 +88,44 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
             VALUES (?,?,?,?,?)
             ON CONFLICT(idem_key) DO NOTHING
             """;
+    private static final String CREATE_REVISIONS_TABLE = """
+            CREATE TABLE IF NOT EXISTS contact_revisions (
+                revision_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                contact_id    TEXT NOT NULL,
+                recorded_at   TEXT NOT NULL,
+                event_type    TEXT NOT NULL,
+                first_name    TEXT,
+                last_name     TEXT,
+                phones        TEXT,
+                emails        TEXT,
+                addr_street   TEXT,
+                addr_city     TEXT,
+                addr_region   TEXT,
+                addr_postal   TEXT,
+                addr_country  TEXT,
+                created_at    TEXT,
+                updated_at    TEXT,
+                status        TEXT
+            )
+            """;
+    private static final String CREATE_REVISIONS_INDEX = """
+            CREATE INDEX IF NOT EXISTS idx_revisions_contact_time
+                ON contact_revisions(contact_id, recorded_at, revision_id)
+            """;
+    private static final String INSERT_REVISION = """
+            INSERT INTO contact_revisions
+                (contact_id, recorded_at, event_type,
+                 first_name, last_name, phones, emails,
+                 addr_street, addr_city, addr_region, addr_postal, addr_country,
+                 created_at, updated_at, status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """;
+    private static final String FIND_REVISION_ASOF = """
+            SELECT * FROM contact_revisions
+            WHERE contact_id = ? AND recorded_at <= ?
+            ORDER BY recorded_at DESC, revision_id DESC
+            LIMIT 1
+            """;
     private static final String SELECT_BY_ID = "SELECT * FROM contacts WHERE id = ?";
     private static final String DELETE_BY_ID = "DELETE FROM contacts WHERE id = ?";
     private static final String SEARCH = """
@@ -135,19 +173,22 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
             // Schema versioning via PRAGMA user_version:
             //   v0 = legacy unversioned DB with only `contacts`
             //   v1 = `contacts` table
-            //   v2 = + `idempotency_keys` table (current)
+            //   v2 = + `idempotency_keys` table
+            //   v3 = + `contact_revisions` table + index (current)
             // CREATE IF NOT EXISTS makes every upgrade a no-op for tables that
             // already exist, so unversioned DBs upgrade in place without data loss.
             st.execute(CREATE_TABLE);
             st.execute(CREATE_IDEMPOTENCY_TABLE);
+            st.execute(CREATE_REVISIONS_TABLE);
+            st.execute(CREATE_REVISIONS_INDEX);
             int version = 0;
             try (ResultSet rs = st.executeQuery("PRAGMA user_version")) {
                 if (rs.next()) {
                     version = rs.getInt(1);
                 }
             }
-            if (version < 2) {
-                st.execute("PRAGMA user_version = 2");
+            if (version < 3) {
+                st.execute("PRAGMA user_version = 3");
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialise SQLite schema", e);
@@ -324,6 +365,7 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
             ps.setString(12, contact.getUpdatedAt().toString());
             ps.setString(13, contact.getStatus().name());
             ps.executeUpdate();
+            insertRevision(contact.getId().toString(), "UPSERT", contact);
             return contact;
         } catch (SQLException e) {
             throw new RuntimeException("save failed for contact id=" + contact.getId(), e);
@@ -337,7 +379,11 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
         lock.writeLock().lock();
         try (PreparedStatement ps = connection.prepareStatement(DELETE_BY_ID)) {
             ps.setString(1, id.toString());
-            return ps.executeUpdate() > 0;
+            int updated = ps.executeUpdate();
+            if (updated > 0) {
+                insertRevision(id.toString(), "DELETE", null);
+            }
+            return updated > 0;
         } catch (SQLException e) {
             throw new RuntimeException("deleteById failed for id=" + id, e);
         } finally {
@@ -357,6 +403,9 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
                     if (ps.executeUpdate() > 0) {
                         removed.add(id);
                     }
+                }
+                for (UUID removedId : removed) {
+                    insertRevision(removedId.toString(), "DELETE", null);
                 }
                 connection.commit();
             } catch (SQLException e) {
@@ -402,6 +451,9 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
                     ps.addBatch();
                 }
                 ps.executeBatch();
+                for (Contact contact : contacts) {
+                    insertRevision(contact.getId().toString(), "UPSERT", contact);
+                }
                 connection.commit();
             } catch (SQLException e) {
                 try { connection.rollback(); } catch (SQLException rb) { /* swallowed — original error wins */ }
@@ -415,6 +467,31 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
             lock.writeLock().unlock();
         }
         return contacts;
+    }
+
+    /**
+     * Point-in-time lookup: the latest revision at or before {@code asOf}.
+     * Empty when the contact did not exist yet at that instant, or when its
+     * latest revision at/before {@code asOf} is a DELETE tombstone.
+     */
+    @Override
+    public Optional<Contact> findByIdAsOf(UUID id, LocalDateTime asOf) {
+        Objects.requireNonNull(id, "id cannot be null");
+        Objects.requireNonNull(asOf, "asOf cannot be null");
+        lock.readLock().lock();
+        try (PreparedStatement ps = connection.prepareStatement(FIND_REVISION_ASOF)) {
+            ps.setString(1, id.toString());
+            ps.setString(2, asOf.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                if ("DELETE".equals(rs.getString("event_type"))) return Optional.empty();
+                return Optional.of(mapRevision(rs));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("findByIdAsOf failed for id=" + id, e);
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     /**
@@ -439,6 +516,59 @@ public final class SqliteContactRepository implements ContactRepository, Idempot
     }
 
     // ---------- Mapping helpers ----------
+
+    /**
+     * Appends one revision row for a state change. Callers must already hold
+     * the write lock. {@code contact == null} writes a DELETE tombstone
+     * (snapshot columns NULL); otherwise a full UPSERT snapshot is stored.
+     * Undo/redo re-enter through save/delete, so every transition is captured.
+     */
+    private void insertRevision(String contactId, String eventType, Contact contact) {
+        try (PreparedStatement ps = connection.prepareStatement(INSERT_REVISION)) {
+            ps.setString(1, contactId);
+            ps.setString(2, LocalDateTime.now().toString());
+            ps.setString(3, eventType);
+            if (contact == null) {
+                for (int i = 4; i <= 15; i++) {
+                    ps.setNull(i, Types.VARCHAR);
+                }
+            } else {
+                Optional<Address> addr = contact.getAddress();
+                ps.setString(4,  contact.getFirstName());
+                ps.setString(5,  contact.getLastName());
+                ps.setString(6,  joinPipes(contact.getPhones().stream()
+                                                .map(PhoneNumber::normalized)
+                                                .collect(Collectors.toList())));
+                ps.setString(7,  joinPipes(contact.getEmails().stream()
+                                                .map(Email::normalized)
+                                                .collect(Collectors.toList())));
+                ps.setString(8,  addr.map(Address::street).orElse(null));
+                ps.setString(9,  addr.map(Address::city).orElse(null));
+                ps.setString(10, addr.map(Address::region).orElse(null));
+                ps.setString(11, addr.map(Address::postalCode).orElse(null));
+                ps.setString(12, addr.map(Address::country).orElse(null));
+                ps.setString(13, contact.getCreatedAt().toString());
+                ps.setString(14, contact.getUpdatedAt().toString());
+                ps.setString(15, contact.getStatus().name());
+            }
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("revision insert failed for contact id=" + contactId, e);
+        }
+    }
+
+    /** Reconstructs a Contact snapshot from a UPSERT revision row. */
+    private Contact mapRevision(ResultSet rs) throws SQLException {
+        UUID id = UUID.fromString(rs.getString("contact_id"));
+        List<PhoneNumber> phones = parsePhones(rs.getString("phones"));
+        List<Email> emails = parseEmails(rs.getString("emails"));
+        Address address = parseAddress(rs);
+        return new Contact(id, rs.getString("first_name"), rs.getString("last_name"),
+                           phones, emails, address,
+                           LocalDateTime.parse(rs.getString("created_at")),
+                           LocalDateTime.parse(rs.getString("updated_at")),
+                           ContactStatus.valueOf(rs.getString("status")));
+    }
 
     /** Deserializes a single ResultSet row into a fresh Contact object. */
     private Contact mapRow(ResultSet rs) throws SQLException {

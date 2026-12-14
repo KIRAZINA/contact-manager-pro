@@ -9,6 +9,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Audit logger: records all executed commands in JSON Lines format.
@@ -42,6 +47,20 @@ public final class AuditLogger {
     private final int maxBackups;
     private final boolean alsoConsole;
 
+    /** Registered audit listeners (e.g. SSE clients); thread-safe snapshot iteration. */
+    private final CopyOnWriteArrayList<AuditListener> listeners = new CopyOnWriteArrayList<>();
+
+    /**
+     * Single-thread daemon dispatcher: listeners are invoked off the caller's
+     * thread so slow/broken subscribers never block command execution or the
+     * synchronized file write in {@link #log(Command, String)}.
+     */
+    private final ExecutorService dispatcher = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "audit-dispatcher");
+        t.setDaemon(true);
+        return t;
+    });
+
     /**
      * @param logPath      path to {@code audit.log}
      * @param maxLogBytes  rotate when file exceeds this size in bytes
@@ -72,10 +91,12 @@ public final class AuditLogger {
     /**
      * Appends a JSON Lines entry for the given command action.
      * Rotates the log file first if it has grown beyond {@code maxLogBytes}.
+     * Registered listeners are notified asynchronously (see {@link #dispatch}).
      */
     public synchronized void log(Command cmd, String action) {
         rotateIfNeeded();
-        String entry = buildJsonEntry(cmd, action);
+        String timestamp = LocalDateTime.now().format(ISO);
+        String entry = buildJsonEntry(cmd, action, timestamp);
         try {
             Files.writeString(
                     logPath,
@@ -90,6 +111,44 @@ public final class AuditLogger {
         if (alsoConsole) {
             System.out.println("[AUDIT] " + entry);
         }
+        dispatch(new AuditEvent(timestamp, action,
+                cmd.getClass().getSimpleName(), cmd.description()));
+    }
+
+    /** Registers a listener for future audit events (idempotent per instance). */
+    public void addListener(AuditListener listener) {
+        if (listener != null) {
+            listeners.addIfAbsent(listener);
+        }
+    }
+
+    /** Unregisters a previously added listener; unknown listeners are ignored. */
+    public void removeListener(AuditListener listener) {
+        listeners.remove(listener);
+    }
+
+    /**
+     * Enqueues an event for asynchronous delivery. Only the enqueue happens
+     * on the caller thread (inside the synchronized {@link #log} monitor);
+     * listener invocation runs on the single daemon dispatcher thread and
+     * per-listener failures are caught so they can never affect execution.
+     */
+    private void dispatch(AuditEvent event) {
+        if (listeners.isEmpty()) return;
+        List<AuditListener> snapshot = new ArrayList<>(listeners);
+        try {
+            dispatcher.execute(() -> {
+                for (AuditListener listener : snapshot) {
+                    try {
+                        listener.onAuditEvent(event);
+                    } catch (Exception e) {
+                        System.err.println("Audit listener error: " + e.getMessage());
+                    }
+                }
+            });
+        } catch (RuntimeException rejected) {
+            System.err.println("Audit dispatch rejected: " + rejected.getMessage());
+        }
     }
 
     // ---------- private helpers ----------
@@ -98,8 +157,7 @@ public final class AuditLogger {
      * Builds a single-line JSON object without an external JSON library.
      * Field ordering: timestamp → action → command → detail.
      */
-    private String buildJsonEntry(Command cmd, String action) {
-        String timestamp = LocalDateTime.now().format(ISO);
+    private String buildJsonEntry(Command cmd, String action, String timestamp) {
         String cmdName   = cmd.getClass().getSimpleName();
         String detail    = escapeJson(cmd.description());
         return "{"

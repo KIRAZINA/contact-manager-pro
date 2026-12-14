@@ -1,6 +1,6 @@
 # Contact Manager Pro
 
-A fast, lightweight console-based contact manager built with Java 17. It uses an MVC-style architecture, the Command pattern for undo/redo support, an embedded SQLite database for secure transactional storage, and JSON Lines for structured logging.
+A fast, lightweight console-based contact manager built with Java 17. It uses an MVC-style architecture, the Command pattern for undo/redo support, an embedded SQLite database for secure transactional storage, and JSON Lines for structured logging. An optional REST HTTP API (Javalin) exposes the same operations, including point-in-time snapshots, dry-run import, HTTP undo/redo, a real-time audit stream, and an OpenAPI document.
 
 ## Features
 - **Full CRUD operations**: Create, edit, view, search, delete, archive, and restore contacts, plus filtering (by status or created-date range), sorting (last name / first name / created date), and batch deletion of multiple contacts by ID.
@@ -8,6 +8,10 @@ A fast, lightweight console-based contact manager built with Java 17. It uses an
 - **SQLite Persistence**: Replaces simple files with fully ACID-compliant embedded relational storage (`contacts.db`) in WAL mode.
 - **JSON Lines Logging**: Generates structured audit trails (`audit.log`) with automatic numbered rotation — when the log exceeds 10 MB, generations are shifted (`audit.log.1` → `audit.log.2` → `audit.log.3`) and the oldest is dropped.
 - **CSV Import**: Automatically detects existing legacy `contacts.csv` files on first boot, migrates data to SQLite, and moves the old CSV to `contacts.csv.bak`.
+- **Time-Travel Snapshots**: SQLite schema v3 keeps a `contact_revisions` journal — every save/delete records a revision (deletions as tombstones) — so any contact can be read as it existed at a given moment via `GET /api/v1/contacts/{id}?asOf=<ISO-8601 LocalDateTime>`. Databases at schema v0–v2 migrate in place without data loss.
+- **Dry-Run Import**: `POST /api/v1/contacts/import?dryRun=true` runs the full validation/deduplication pipeline and returns a structured preview (accepted/skipped/within-file and against-existing duplicates) without persisting, pushing commands, or writing audit entries; `dryRun=false` commits the same pipeline as one undoable action.
+- **Real-Time Audit Stream**: `GET /api/v1/audit/stream` (Server-Sent Events) pushes every EXECUTE/UNDO/REDO audit event to connected clients as `audit` events carrying JSON.
+- **OpenAPI**: `GET /api/v1/openapi.json` serves an OpenAPI 3.1 document covering all routes, headers, and error shapes.
 
 ## Console Commands
 
@@ -28,6 +32,43 @@ A fast, lightweight console-based contact manager built with Java 17. It uses an
 | `b` | Batch delete — comma-separated contact IDs (blank cancels); the whole batch is one undoable, audited action |
 | `i` | Import contacts from a CSV file (validated and deduplicated; rejected rows are reported) |
 | `e` | Export all contacts to `contacts_export.csv` (refuses to overwrite an existing file) |
+
+## HTTP API
+
+Start the API with `--server` (HTTP only) or `--hybrid` (HTTP in the background plus the console UI in the foreground). The port comes from `--port=N`, else `$PORT`, else `8080`:
+
+```bash
+java -jar target/contact-manager-pro.jar --server --port=8080
+java -jar target/contact-manager-pro.jar --hybrid   # console + API together
+```
+
+All routes share the console's domain rules, command execution, undo/redo, and auditing — there are no unaudited write paths. Errors are RFC 9457 Problem Details (`application/problem+json`); validation failures (422) carry per-field `violations`.
+
+| Method & path | Description |
+|---|---|
+| `GET /api/v1/health` | `{"status":"UP","version":"1.0-SNAPSHOT"}` |
+| `GET /api/v1/contacts` | List contacts; filters `q`, `status`, `from`/`to` (created-date range), `sortBy` (`firstName`/`lastName`/`createdAt`) |
+| `POST /api/v1/contacts` | Create (201 + `Location` + `ETag`); optional `Idempotency-Key` header makes retries replay-safe |
+| `GET /api/v1/contacts/{id}` | Get current contact; add `?asOf=<ISO-8601 LocalDateTime>` for the point-in-time snapshot (404 if absent/deleted then, 400 if malformed) |
+| `PUT /api/v1/contacts/{id}` | Replace contact; requires `If-Match` with the current `ETag` (428 if missing, 412 if stale) |
+| `DELETE /api/v1/contacts/{id}` | Delete (204) |
+| `POST /api/v1/contacts/{id}/archive` · `/restore` | Archive / restore (200 + `ETag`) |
+| `POST /api/v1/contacts/batch-delete` | Delete `{"ids":[...]}` as one undoable action; returns deleted IDs and count |
+| `POST /api/v1/contacts/import?dryRun=true\|false` | Import a raw CSV body (header `firstName,lastName,phones,emails,address`). `dryRun=true` → 200 preview, nothing persisted; `dryRun=false` → 201 committed result |
+| `GET /api/v1/commands/status` | `{canUndo, canRedo, undoStackSize, redoStackSize}` |
+| `POST /api/v1/commands/undo` · `/redo` | Undo/redo over HTTP (200 + stack status; 409 Problem Detail when the stack is empty) |
+| `GET /api/v1/audit/stream` | SSE stream of `audit` events (send `Accept: text/event-stream`, as browser `EventSource` does) |
+| `GET /api/v1/openapi.json` | OpenAPI 3.1 document for the whole API |
+
+Every contact representation carries a strong `ETag` (header and `etag` field): `POST`/`PUT` responses rotate it, and `PUT` demands the current value via `If-Match`, giving optimistic locking over HTTP just like the console's session undo.
+
+```bash
+ID=$(curl -s -X POST localhost:8080/api/v1/contacts -H 'Content-Type: application/json' \
+  -d '{"firstName":"Ivan","lastName":"Petrenko","phones":["+380671234567"],"emails":["ivan@test.com"]}' | jq -r .id)
+curl -s localhost:8080/api/v1/contacts/$ID?asOf=2026-01-01T00:00:00   # snapshot at a point in time
+curl -s -X POST localhost:8080/api/v1/commands/undo                    # undo over HTTP
+curl -s -N -H 'Accept: text/event-stream' localhost:8080/api/v1/audit/stream
+```
 
 ## Architecture
 The project follows a standard MVC structure combined with the Command pattern for mutations:
@@ -58,7 +99,7 @@ java -jar target/contact-manager-pro.jar
 ```
 
 ### Run Tests
-To run all 155 tests (unit, repository, integration, and console-view tests):
+To run all 170 tests (unit, repository, integration, HTTP API, and console-view tests):
 ```bash
 mvn test
 ```
@@ -87,7 +128,7 @@ Note on the legacy `contacts.csv` migration: if a `contacts.csv` is present in t
 
 ### Docker — security stance
 The container runs as root by default (no `USER` directive in the Dockerfile). This is a deliberate choice for a local single-user console tool, not an unstated default:
-- A compromised process inside the container would have access to the bind-mounted host directory, but the threat surface is the same as running the JAR directly on the host — there is no network listener, no untrusted input pipeline, and no service exposed to other users.
+- A compromised process inside the container would have access to the bind-mounted host directory, but the threat surface is the same as running the JAR directly on the host — in the default console mode there is no network listener, no untrusted input pipeline, and no service exposed to other users. (The optional `--server`/`--hybrid` HTTP modes intentionally add a listener; they are never enabled implicitly.)
 - Adding a non-root user would require a `USER` directive plus ownership handling for the bind mount, which is a real new permission boundary the user has to debug. The cost is concrete (UID mismatches, `chown` directives, sticky-bit edge cases on WAL files) and the benefit is abstract (defense in depth for a tool with no remote attack surface).
 - If the threat model changes — e.g., the tool ever imports untrusted CSVs from third parties, runs on a multi-tenant host, or is exposed via a network listener — the right answer is to add a non-root `USER` directive at that point, not preemptively.
 

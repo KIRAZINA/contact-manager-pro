@@ -3,9 +3,12 @@ package com.example.contacts.api;
 import com.example.contacts.api.dto.AddressDto;
 import com.example.contacts.api.dto.BatchDeleteRequest;
 import com.example.contacts.api.dto.BatchDeleteResponse;
+import com.example.contacts.api.dto.CommandStackStatus;
 import com.example.contacts.api.dto.ContactEtag;
 import com.example.contacts.api.dto.ContactRequest;
 import com.example.contacts.api.dto.ContactResponse;
+import com.example.contacts.api.dto.ImportResultResponse;
+import com.example.contacts.command.ImportReport;
 import com.example.contacts.controller.ContactController;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.domain.enum_.ContactStatus;
@@ -16,18 +19,26 @@ import com.example.contacts.domain.value.PhoneNumber;
 import com.example.contacts.exception.ExportException;
 import com.example.contacts.exception.ImportException;
 import com.example.contacts.exception.ValidationException;
+import com.example.contacts.observer.AuditEvent;
+import com.example.contacts.observer.AuditListener;
+import com.example.contacts.observer.AuditLogger;
 import com.example.contacts.repository.IdempotencyRepository;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+import io.javalin.http.sse.SseHandler;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -37,6 +48,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * Lightweight Javalin HTTP adapter over {@link ContactController}.
@@ -49,6 +61,7 @@ public final class ContactApiServer {
 
     private final ContactController controller;
     private final IdempotencyRepository idempotencyRepository;
+    private final AuditLogger auditLogger;
     private final int configuredPort;
     private final ObjectMapper mapper;
     /** Serializes check-execute-store for keyed POSTs so concurrent retries cannot double-create. */
@@ -57,9 +70,11 @@ public final class ContactApiServer {
 
     public ContactApiServer(ContactController controller,
                             IdempotencyRepository idempotencyRepository,
+                            AuditLogger auditLogger,
                             int port) {
         this.controller = controller;
         this.idempotencyRepository = idempotencyRepository;
+        this.auditLogger = auditLogger;
         this.configuredPort = port;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
@@ -71,9 +86,39 @@ public final class ContactApiServer {
         if (app != null) return;
         app = Javalin.create();
         registerExceptionHandlers();
-        // Batch-delete registered before /{id} routes so the literal segment wins.
+        // Batch-delete/import registered before /{id} routes so literal segments win.
         app.post("/api/v1/contacts/batch-delete", this::handleBatchDelete);
+        app.post("/api/v1/contacts/import", this::handleImport);
         app.get("/api/v1/health", this::handleHealth);
+        app.get("/api/v1/openapi.json", this::handleOpenApi);
+        app.get("/api/v1/audit/stream", new SseHandler(client -> {
+            if (auditLogger == null) {
+                client.close();
+                return;
+            }
+            CountDownLatch done = new CountDownLatch(1);
+            AuditListener listener = event -> {
+                try {
+                    client.sendEvent("audit", jsonOf(event));
+                } catch (Exception ignored) {
+                    // Client disconnected mid-dispatch; unregistered by onClose.
+                }
+            };
+            auditLogger.addListener(listener);
+            client.onClose(() -> {
+                auditLogger.removeListener(listener);
+                done.countDown();
+            });
+            try {
+                done.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                auditLogger.removeListener(listener);
+            }
+        }));
+        app.get("/api/v1/commands/status", this::handleCommandStatus);
+        app.post("/api/v1/commands/undo", this::handleUndo);
+        app.post("/api/v1/commands/redo", this::handleRedo);
         app.get("/api/v1/contacts", this::handleListContacts);
         app.get("/api/v1/contacts/{id}", this::handleGetContact);
         app.post("/api/v1/contacts", this::handleCreateContact);
@@ -180,7 +225,23 @@ public final class ContactApiServer {
     }
 
     private void handleGetContact(Context ctx) {
-        Contact contact = requireContact(parseId(ctx));
+        UUID id = parseId(ctx);
+        String asOfRaw = ctx.queryParam("asOf");
+        if (asOfRaw != null && !asOfRaw.isBlank()) {
+            LocalDateTime asOf;
+            try {
+                asOf = LocalDateTime.parse(asOfRaw.trim());
+            } catch (DateTimeParseException e) {
+                throw new IllegalArgumentException(
+                        "Invalid asOf format (expected ISO-8601 LocalDateTime): " + asOfRaw, e);
+            }
+            Contact snapshot = controller.findContactAsOf(id, asOf)
+                    .orElseThrow(() -> new NoSuchElementException(
+                            "Contact not found at " + asOf + ": " + id));
+            writeJson(ctx, 200, jsonOf(ContactResponse.from(snapshot)), ContactEtag.headerValue(snapshot));
+            return;
+        }
+        Contact contact = requireContact(id);
         writeJson(ctx, 200, jsonOf(ContactResponse.from(contact)), ContactEtag.headerValue(contact));
     }
 
@@ -296,6 +357,54 @@ public final class ContactApiServer {
         List<UUID> ids = (request.ids() == null) ? List.of() : request.ids();
         List<UUID> deleted = controller.deleteContacts(ids);
         writeJson(ctx, 200, jsonOf(new BatchDeleteResponse(deleted, deleted.size())));
+    }
+
+    private void handleImport(Context ctx) {
+        boolean dryRun = Boolean.parseBoolean(ctx.queryParam("dryRun"));
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new StringReader(ctx.body()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lines.add(line);
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Failed to read import body: " + e.getMessage(), e);
+        }
+        ImportReport report = dryRun ? controller.previewImport(lines) : controller.importLines(lines);
+        writeJson(ctx, dryRun ? 200 : 201, jsonOf(ImportResultResponse.from(report, dryRun)));
+    }
+
+    private CommandStackStatus commandStatus() {
+        return new CommandStackStatus(controller.canUndo(), controller.canRedo(),
+                controller.getUndoStackSize(), controller.getRedoStackSize());
+    }
+
+    private void handleCommandStatus(Context ctx) {
+        writeJson(ctx, 200, jsonOf(commandStatus()));
+    }
+
+    private void handleUndo(Context ctx) {
+        if (!controller.canUndo()) {
+            writeProblem(ctx, ProblemDetail.of(409, "Conflict", "Nothing to undo", ctx.path()));
+            return;
+        }
+        controller.undo();
+        writeJson(ctx, 200, jsonOf(commandStatus()));
+    }
+
+    private void handleRedo(Context ctx) {
+        if (!controller.canRedo()) {
+            writeProblem(ctx, ProblemDetail.of(409, "Conflict", "Nothing to redo", ctx.path()));
+            return;
+        }
+        controller.redo();
+        writeJson(ctx, 200, jsonOf(commandStatus()));
+    }
+
+    private void handleOpenApi(Context ctx) {
+        ctx.status(200);
+        ctx.contentType("application/json");
+        ctx.result(OpenApiSpec.JSON);
     }
 
     // ---------- Helpers ----------

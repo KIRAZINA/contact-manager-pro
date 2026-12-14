@@ -125,7 +125,7 @@ public final class Application {
         // 6.5. HTTP API server (--server / --hybrid modes)
         // -------------------------------------------------------
         if (serverMode || hybridMode) {
-            ContactApiServer apiServer = new ContactApiServer(controller, repository, port);
+            ContactApiServer apiServer = new ContactApiServer(controller, repository, logger, port);
             apiServerRef.set(apiServer);
             apiServer.start();
             System.out.println("HTTP API listening on port " + apiServer.port()

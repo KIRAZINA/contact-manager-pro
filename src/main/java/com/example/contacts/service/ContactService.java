@@ -55,6 +55,11 @@ public final class ContactService {
         return repo.findById(id);
     }
 
+    /** Point-in-time snapshot from the revision journal (see ContactRepository). */
+    public Optional<Contact> findContactAsOf(UUID id, LocalDateTime asOf) {
+        return repo.findByIdAsOf(id, asOf);
+    }
+
     public List<Contact> listContacts() {
         return repo.findAll();
     }
@@ -164,16 +169,38 @@ public final class ContactService {
         } catch (IOException e) {
             throw new ImportException("Failed to read file: " + csvFile, e);
         }
+        return importLines(lines);
+    }
+
+    /**
+     * Imports already-read CSV lines: evaluates the full validation/dedup
+     * pipeline (see {@link #previewImport}) and commits the accepted batch
+     * as a single command (one undo slot, one audit entry).
+     */
+    public ImportReport importLines(List<String> lines) {
+        ImportReport report = previewImport(lines);
+        BulkImportContactsCommand cmd = new BulkImportContactsCommand(repo, report.getAccepted(), report);
+        commandManager.executeCommand(cmd);
+        return report;
+    }
+
+    /**
+     * Non-mutating dry-run of the import pipeline: identical header
+     * validation, row parsing, and two-pass deduplication as a real import,
+     * but writes nothing to the repository, pushes nothing to the
+     * {@link CommandManager}, and emits no audit events.
+     */
+    public ImportReport previewImport(List<String> lines) {
+        List<String> effective = new ArrayList<>(lines == null ? List.of() : lines);
         // Strip optional UTF-8 BOM on the very first line.
-        if (!lines.isEmpty() && lines.get(0).startsWith("\uFEFF")) {
-            lines = new ArrayList<>(lines);
-            lines.set(0, lines.get(0).substring(1));
+        if (!effective.isEmpty() && effective.get(0).startsWith("\uFEFF")) {
+            effective.set(0, effective.get(0).substring(1));
         }
 
-        if (lines.isEmpty()) {
-            throw new ImportException("Empty file (no header): " + csvFile);
+        if (effective.isEmpty()) {
+            throw new ImportException("Empty file (no header)");
         }
-        String header = lines.get(0).trim();
+        String header = effective.get(0).trim();
         if (!header.equalsIgnoreCase(ContactCsvCodec.HEADER)) {
             throw new ImportException("Missing or invalid header. Expected: "
                     + ContactCsvCodec.HEADER);
@@ -189,7 +216,7 @@ public final class ContactService {
         Map<String, String> existingKeyToId = BulkImportContactsCommand.indexByKey(repo.findAll());
 
         int rowNumber = 0; // header is row 0; data starts at row 1
-        for (String line : lines.subList(1, lines.size())) {
+        for (String line : effective.subList(1, effective.size())) {
             rowNumber++;
             if (line.isBlank()) continue;
 
@@ -227,10 +254,7 @@ public final class ContactService {
             accepted.add(contact);
         }
 
-        ImportReport report = new ImportReport(accepted, skippedRows, dupsWithin, dupsAgainst);
-        BulkImportContactsCommand cmd = new BulkImportContactsCommand(repo, accepted, report);
-        commandManager.executeCommand(cmd);
-        return report;
+        return new ImportReport(accepted, skippedRows, dupsWithin, dupsAgainst);
     }
 
     private Contact parseRowToContact(String line) {

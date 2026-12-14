@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -217,5 +218,51 @@ class SqliteContactRepositoryTest {
         List<Contact> results = repo.fullTextSearch("a_b");
         assertEquals(1, results.size());
         assertEquals(literal.getId(), results.get(0).getId());
+    }
+
+    @Test
+    void findByIdAsOfReturnsSnapshotAtTime() throws Exception {
+        Contact original = Contact.createNew("Ivan", "Petrenko",
+                List.of(new PhoneNumber("0671234567")),
+                List.of(new Email("ivan@test.com")), null);
+        repo.save(original);
+
+        Thread.sleep(10);
+        LocalDateTime afterCreate = LocalDateTime.now();
+        Thread.sleep(10);
+
+        Contact updated = new Contact(
+                original.getId(), "Ivan", "Kovalenko",
+                original.getPhones(), original.getEmails(), null,
+                original.getCreatedAt(), LocalDateTime.now(), original.getStatus());
+        repo.save(updated);
+
+        // Before creation: no revision yet -> empty.
+        assertTrue(repo.findByIdAsOf(original.getId(), LocalDateTime.now().minusDays(1)).isEmpty());
+        // Between create and update: the original snapshot.
+        Optional<Contact> atCreate = repo.findByIdAsOf(original.getId(), afterCreate);
+        assertTrue(atCreate.isPresent());
+        assertEquals("Petrenko", atCreate.get().getLastName());
+        // After update: the latest snapshot.
+        Optional<Contact> latest = repo.findByIdAsOf(original.getId(), LocalDateTime.now().plusSeconds(1));
+        assertTrue(latest.isPresent());
+        assertEquals("Kovalenko", latest.get().getLastName());
+
+        Thread.sleep(10);
+        LocalDateTime beforeDelete = LocalDateTime.now();
+        Thread.sleep(10);
+        repo.deleteById(original.getId());
+
+        // Just before deletion the snapshot still exists; after it, the tombstone wins.
+        assertTrue(repo.findByIdAsOf(original.getId(), beforeDelete).isPresent());
+        assertTrue(repo.findByIdAsOf(original.getId(), LocalDateTime.now().plusSeconds(1)).isEmpty());
+        assertTrue(repo.findById(original.getId()).isEmpty());
+
+        // Revisions survive a reopen (schema v3 is persistent, migration is idempotent).
+        repo.close();
+        repo = new SqliteContactRepository(dbPath);
+        Optional<Contact> reopened = repo.findByIdAsOf(original.getId(), afterCreate);
+        assertTrue(reopened.isPresent());
+        assertEquals("Petrenko", reopened.get().getLastName());
     }
 }

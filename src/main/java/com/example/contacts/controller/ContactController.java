@@ -7,6 +7,7 @@ import com.example.contacts.service.ContactService;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,11 @@ public final class ContactController {
 
     public Optional<Contact> getContact(UUID id) {
         return service.findContact(id);
+    }
+
+    /** Point-in-time snapshot (revision journal), or empty if absent/deleted then. */
+    public Optional<Contact> findContactAsOf(UUID id, LocalDateTime asOf) {
+        return service.findContactAsOf(id, asOf);
     }
 
     public List<Contact> listContacts() {
@@ -97,6 +103,16 @@ public final class ContactController {
 
     public ImportReport importContacts(Path csvFile) {
         return service.importContacts(csvFile);
+    }
+
+    /** Dry-run import preview over already-read lines; mutates nothing. */
+    public ImportReport previewImport(List<String> lines) {
+        return service.previewImport(lines);
+    }
+
+    /** Committed import over already-read lines (single undoable command). */
+    public ImportReport importLines(List<String> lines) {
+        return service.importLines(lines);
     }
 
     public int exportContacts(Path destination) {

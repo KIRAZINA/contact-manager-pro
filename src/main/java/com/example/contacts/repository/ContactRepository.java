@@ -3,6 +3,7 @@ package com.example.contacts.repository;
 import com.example.contacts.domain.entity.Contact;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -10,6 +11,12 @@ import java.util.UUID;
 public interface ContactRepository {
 
     Optional<Contact> findById(UUID id);
+
+    /**
+     * Point-in-time lookup from the revision journal: the contact state as
+     * of {@code asOf}, or empty if it did not exist then / was deleted by then.
+     */
+    Optional<Contact> findByIdAsOf(UUID id, LocalDateTime asOf);
 
     List<Contact> findAll();
 

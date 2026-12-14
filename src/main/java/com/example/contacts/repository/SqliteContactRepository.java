@@ -11,6 +11,7 @@ import java.sql.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.Locale;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
@@ -75,10 +76,10 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
     private static final String DELETE_BY_ID = "DELETE FROM contacts WHERE id = ?";
     private static final String SEARCH = """
             SELECT * FROM contacts
-            WHERE lower(first_name) LIKE ?
-               OR lower(last_name)  LIKE ?
-               OR lower(phones)     LIKE ?
-               OR lower(emails)     LIKE ?
+            WHERE lower(first_name) LIKE ? ESCAPE '\\'
+               OR lower(last_name)  LIKE ? ESCAPE '\\'
+               OR lower(phones)     LIKE ? ESCAPE '\\'
+               OR lower(emails)     LIKE ? ESCAPE '\\'
             """;
 
     // ---------- State ----------
@@ -163,7 +164,7 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
     @Override
     public List<Contact> fullTextSearch(String query) {
         if (query == null || query.isBlank()) return List.of();
-        String pattern = "%" + query.trim().toLowerCase() + "%";
+        String pattern = "%" + escapeLike(query.trim().toLowerCase(Locale.ROOT)) + "%";
         lock.readLock().lock();
         try (PreparedStatement ps = connection.prepareStatement(SEARCH)) {
             ps.setString(1, pattern);
@@ -351,8 +352,11 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
         // WAL mode ensures durability without an explicit flush step.
         // A checkpoint is issued here as a courtesy on graceful shutdown.
         lock.writeLock().lock();
-        try (Statement st = connection.createStatement()) {
-            st.execute("PRAGMA wal_checkpoint(PASSIVE)");
+        try {
+            if (connection == null || connection.isClosed()) return;
+            try (Statement st = connection.createStatement()) {
+                st.execute("PRAGMA wal_checkpoint(PASSIVE)");
+            }
         } catch (SQLException e) {
             System.err.println("Warning: WAL checkpoint failed — " + e.getMessage());
         } finally {
@@ -415,6 +419,13 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
 
     private String joinPipes(List<String> values) {
         return String.join("|", values);
+    }
+
+    /** Escapes SQL LIKE wildcards so user input is matched literally (paired with ESCAPE '\'). */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
     }
 
     @Override

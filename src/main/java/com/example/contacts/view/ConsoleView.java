@@ -9,6 +9,7 @@ import com.example.contacts.domain.value.Email;
 import com.example.contacts.domain.value.PhoneNumber;
 import com.example.contacts.exception.ExportException;
 import com.example.contacts.exception.ImportException;
+import com.example.contacts.exception.ValidationException;
 
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -40,19 +41,23 @@ public final class ConsoleView {
                 break;
             }
             String cmd = scanner.nextLine().trim().toLowerCase();
-            switch (cmd) {
-                case "1" -> addContact();
-                case "2" -> listContacts();
-                case "3" -> searchContacts();
-                case "4" -> deleteContact();
-                case "5" -> archiveContact();
-                case "6" -> restoreContact();
-                case "7" -> undo();
-                case "8" -> redo();
-                case "9" -> running = false;
-                case "i" -> importContacts();
-                case "e" -> exportContacts();
-                default -> System.out.println("Unknown command");
+            try {
+                switch (cmd) {
+                    case "1" -> addContact();
+                    case "2" -> listContacts();
+                    case "3" -> searchContacts();
+                    case "4" -> deleteContact();
+                    case "5" -> archiveContact();
+                    case "6" -> restoreContact();
+                    case "7" -> undo();
+                    case "8" -> redo();
+                    case "9" -> running = false;
+                    case "i" -> importContacts();
+                    case "e" -> exportContacts();
+                    default -> System.out.println("Unknown command");
+                }
+            } catch (ValidationException | IllegalArgumentException e) {
+                System.out.println("Error: " + e.getMessage());
             }
         }
         System.out.println("Exit...");

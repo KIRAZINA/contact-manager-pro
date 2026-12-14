@@ -63,6 +63,7 @@ public final class Application {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.println("[Shutdown] Flushing data...");
             service.flush(); // WAL checkpoint
+            repository.close();
             System.out.println("[Shutdown] Flush complete.");
         }, "shutdown-flush"));
 
@@ -99,6 +100,7 @@ public final class Application {
         // -------------------------------------------------------
         scheduler.shutdown();
         service.flush();
+        repository.close();
         System.out.println("Data saved. Goodbye.");
     }
 

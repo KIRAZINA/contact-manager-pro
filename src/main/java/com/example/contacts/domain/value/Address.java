@@ -51,9 +51,9 @@ public record Address(String street, String city, String region,
         return s != null && !s.isEmpty();
     }
 
-    private static void enforceMaxLen(String field, String val, int max) {
-        if (val != null && val.length() > max) {
-            throw new ValidationException(field, "The maximum length for " + field);
+    private static void enforceMaxLen(String field, String val, int maxLen) {
+        if (val != null && val.length() > maxLen) {
+            throw new ValidationException(field, "The maximum length for " + field + " is " + maxLen);
         }
     }
 

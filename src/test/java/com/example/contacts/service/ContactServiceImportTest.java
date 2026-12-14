@@ -155,6 +155,24 @@ class ContactServiceImportTest {
         assertEquals(1, repo.findAll().size());
     }
 
+    @Test
+    void shortRowShouldBeRecordedAsSkipRatherThanThrowing() throws IOException {
+        Path csv = writeCsv(String.join("\n", List.of(
+                "firstName,lastName,phones,emails,address",
+                "Ivan,Petrenko,+380671234567",                              // only 3 of 5 columns
+                "Anna,Koval,+380931112233,anna@test.com,"                   // valid row
+        )));
+
+        ImportReport report = assertDoesNotThrow(() -> service.importContacts(csv));
+
+        assertEquals(1, report.getAcceptedCount());
+        assertEquals(1, report.getSkippedCount());
+        assertEquals(1, report.getSkippedRows().get(0).rowNumber());
+        assertEquals(0, report.getDuplicatesCount());
+        assertEquals(1, repo.findAll().size());
+        assertEquals("Anna", repo.findAll().get(0).getFirstName());
+    }
+
     // ========== Export round-trip ==========
 
     @Test

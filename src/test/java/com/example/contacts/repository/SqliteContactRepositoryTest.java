@@ -190,4 +190,32 @@ class SqliteContactRepositoryTest {
         List<Contact> noMatches = repo.filterByCreatedDateRange(today.plusDays(1), today.plusDays(2));
         assertTrue(noMatches.isEmpty());
     }
+
+    @Test
+    void fullTextSearchShouldTreatPercentAsLiteral() {
+        Contact literal = Contact.createNew("Pct", "Literal",
+                List.of(), List.of(new Email("100%@test.com")), null);
+        Contact unrelated = Contact.createNew("Pct", "Other",
+                List.of(), List.of(new Email("100x@test.com")), null);
+        repo.save(literal);
+        repo.save(unrelated);
+
+        List<Contact> results = repo.fullTextSearch("100%");
+        assertEquals(1, results.size());
+        assertEquals(literal.getId(), results.get(0).getId());
+    }
+
+    @Test
+    void fullTextSearchShouldTreatUnderscoreAsLiteral() {
+        Contact literal = Contact.createNew("Underscore", "Literal",
+                List.of(), List.of(new Email("a_b@test.com")), null);
+        Contact unrelated = Contact.createNew("Underscore", "Other",
+                List.of(), List.of(new Email("axb@test.com")), null);
+        repo.save(literal);
+        repo.save(unrelated);
+
+        List<Contact> results = repo.fullTextSearch("a_b");
+        assertEquals(1, results.size());
+        assertEquals(literal.getId(), results.get(0).getId());
+    }
 }

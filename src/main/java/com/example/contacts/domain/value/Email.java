@@ -1,6 +1,7 @@
 package com.example.contacts.domain.value;
 
 import com.example.contacts.exception.ValidationException;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -25,7 +26,7 @@ public record Email(String value) {
         if (!SIMPLE_EMAIL.matcher(trimmed).matches()) {
             throw new ValidationException("email", "Incorrect email format: " + value);
         }
-        value = trimmed.toLowerCase(); // normalization for comparison
+        value = trimmed.toLowerCase(Locale.ROOT); // normalization for comparison
     }
 
     public String normalized() {

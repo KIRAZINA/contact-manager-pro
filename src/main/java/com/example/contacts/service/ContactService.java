@@ -194,7 +194,7 @@ public final class ContactService {
             Contact contact;
             try {
                 contact = parseRowToContact(line);
-            } catch (ValidationException e) {
+            } catch (ValidationException | IllegalArgumentException e) {
                 skippedRows.add(new ImportReport.RowSkip(rowNumber, e.getMessage()));
                 continue;
             }

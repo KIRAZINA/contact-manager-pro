@@ -33,16 +33,41 @@ class ContactTest {
     void removingLastPhoneShouldThrowException() {
         Contact c = Contact.createNew("Ivan", "Petrenko",
                 List.of(new PhoneNumber("0671234567")), List.of(), null);
+        var updatedAtBefore = c.getUpdatedAt();
+        var phonesBefore = c.getPhones();
 
         assertThrows(ValidationException.class, () -> c.removePhone(new PhoneNumber("0671234567")));
+
+        // Atomicity: failed removal must leave the contact completely unchanged.
+        assertEquals(phonesBefore, c.getPhones());
+        assertEquals(1, c.getPhones().size());
+        assertEquals(updatedAtBefore, c.getUpdatedAt());
     }
 
     @Test
     void removingLastEmailShouldThrowException() {
         Contact c = Contact.createNew("Ivan", "Petrenko",
                 List.of(), List.of(new Email("ivan@test.com")), null);
+        var updatedAtBefore = c.getUpdatedAt();
+        var emailsBefore = c.getEmails();
 
         assertThrows(ValidationException.class, () -> c.removeEmail(new Email("ivan@test.com")));
+
+        // Atomicity: failed removal must leave the contact completely unchanged.
+        assertEquals(emailsBefore, c.getEmails());
+        assertEquals(1, c.getEmails().size());
+        assertEquals(updatedAtBefore, c.getUpdatedAt());
+    }
+
+    @Test
+    void addingExistingPhoneOrEmailToArchivedContactShouldThrowException() {
+        Contact c = Contact.createNew("Ivan", "Petrenko",
+                List.of(new PhoneNumber("0671234567")), List.of(new Email("ivan@test.com")), null);
+        c.archive();
+
+        // Duplicate values must not bypass the archived-mutation guard.
+        assertThrows(ValidationException.class, () -> c.addPhone(new PhoneNumber("0671234567")));
+        assertThrows(ValidationException.class, () -> c.addEmail(new Email("ivan@test.com")));
     }
 
     /**

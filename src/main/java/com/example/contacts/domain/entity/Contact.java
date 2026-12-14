@@ -168,8 +168,8 @@ public final class Contact {
 
     public void addPhone(PhoneNumber phone) {
         Objects.requireNonNull(phone, "phone cannot be null");
+        ensureActiveForMutation();
         if (!phones.contains(phone)) {
-            ensureActiveForMutation();
             phones.add(phone);
             touch();
         }
@@ -180,16 +180,19 @@ public final class Contact {
         int idx = phones.indexOf(phone);
         if (idx >= 0) {
             ensureActiveForMutation();
+            if (phones.size() == 1 && emails.isEmpty()) {
+                throw new ValidationException("contact",
+                        "The contact must contain at least an email address or telephone number");
+            }
             phones.remove(idx);
-            ensureAtLeastOneContactPoint();
             touch();
         }
     }
 
     public void addEmail(Email email) {
         Objects.requireNonNull(email, "email cannot be null");
+        ensureActiveForMutation();
         if (!emails.contains(email)) {
-            ensureActiveForMutation();
             emails.add(email);
             touch();
         }
@@ -200,8 +203,11 @@ public final class Contact {
         int idx = emails.indexOf(email);
         if (idx >= 0) {
             ensureActiveForMutation();
+            if (emails.size() == 1 && phones.isEmpty()) {
+                throw new ValidationException("contact",
+                        "The contact must contain at least an email address or telephone number");
+            }
             emails.remove(idx);
-            ensureAtLeastOneContactPoint();
             touch();
         }
     }

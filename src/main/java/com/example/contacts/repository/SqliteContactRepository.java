@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
  *  - Issue 3.2: Every read reconstructs a fresh Contact from a ResultSet — no shared
  *               mutable references escape the repository
  */
-public final class SqliteContactRepository implements ContactRepository, AutoCloseable {
+public final class SqliteContactRepository implements ContactRepository, IdempotencyRepository, AutoCloseable {
 
     // ---------- Schema ----------
     private static final String CREATE_TABLE = """
@@ -72,6 +72,22 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
             """;
 
     private static final String SELECT_ALL  = "SELECT * FROM contacts";
+    private static final String CREATE_IDEMPOTENCY_TABLE = """
+            CREATE TABLE IF NOT EXISTS idempotency_keys (
+                idem_key      TEXT PRIMARY KEY,
+                request_hash  TEXT NOT NULL,
+                status_code   INTEGER NOT NULL,
+                response_body TEXT NOT NULL,
+                created_at    TEXT NOT NULL
+            )
+            """;
+    private static final String FIND_IDEMPOTENCY =
+            "SELECT * FROM idempotency_keys WHERE idem_key = ?";
+    private static final String INSERT_IDEMPOTENCY = """
+            INSERT INTO idempotency_keys (idem_key, request_hash, status_code, response_body, created_at)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(idem_key) DO NOTHING
+            """;
     private static final String SELECT_BY_ID = "SELECT * FROM contacts WHERE id = ?";
     private static final String DELETE_BY_ID = "DELETE FROM contacts WHERE id = ?";
     private static final String SEARCH = """
@@ -116,9 +132,67 @@ public final class SqliteContactRepository implements ContactRepository, AutoClo
     private void initSchema() {
         lock.writeLock().lock();
         try (Statement st = connection.createStatement()) {
+            // Schema versioning via PRAGMA user_version:
+            //   v0 = legacy unversioned DB with only `contacts`
+            //   v1 = `contacts` table
+            //   v2 = + `idempotency_keys` table (current)
+            // CREATE IF NOT EXISTS makes every upgrade a no-op for tables that
+            // already exist, so unversioned DBs upgrade in place without data loss.
             st.execute(CREATE_TABLE);
+            st.execute(CREATE_IDEMPOTENCY_TABLE);
+            int version = 0;
+            try (ResultSet rs = st.executeQuery("PRAGMA user_version")) {
+                if (rs.next()) {
+                    version = rs.getInt(1);
+                }
+            }
+            if (version < 2) {
+                st.execute("PRAGMA user_version = 2");
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialise SQLite schema", e);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    // ---------- IdempotencyRepository implementation ----------
+
+    @Override
+    public Optional<IdempotencyRecord> findIdempotencyRecord(String key) {
+        if (key == null) return Optional.empty();
+        lock.readLock().lock();
+        try (PreparedStatement ps = connection.prepareStatement(FIND_IDEMPOTENCY)) {
+            ps.setString(1, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                return Optional.of(new IdempotencyRecord(
+                        rs.getString("idem_key"),
+                        rs.getString("request_hash"),
+                        rs.getInt("status_code"),
+                        rs.getString("response_body"),
+                        rs.getString("created_at")));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("findIdempotencyRecord failed", e);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    @Override
+    public void saveIdempotencyRecord(IdempotencyRecord record) {
+        Objects.requireNonNull(record, "record cannot be null");
+        lock.writeLock().lock();
+        try (PreparedStatement ps = connection.prepareStatement(INSERT_IDEMPOTENCY)) {
+            ps.setString(1, record.key());
+            ps.setString(2, record.requestHash());
+            ps.setInt(3, record.statusCode());
+            ps.setString(4, record.responseBody());
+            ps.setString(5, record.createdAt());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("saveIdempotencyRecord failed", e);
         } finally {
             lock.writeLock().unlock();
         }

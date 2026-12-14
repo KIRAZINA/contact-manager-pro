@@ -29,4 +29,7 @@ WORKDIR /app/data
 # stance" for the rationale; this is a local dev tool, no production
 # isolation requirements.
 
+# HTTP API (--server / --hybrid modes); CLI default mode needs no port.
+EXPOSE 8080
+
 ENTRYPOINT ["java", "-jar", "/app/contact-manager-pro.jar"]

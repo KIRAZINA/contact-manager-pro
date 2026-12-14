@@ -73,7 +73,7 @@ public final class AuditLogger {
      * Appends a JSON Lines entry for the given command action.
      * Rotates the log file first if it has grown beyond {@code maxLogBytes}.
      */
-    public void log(Command cmd, String action) {
+    public synchronized void log(Command cmd, String action) {
         rotateIfNeeded();
         String entry = buildJsonEntry(cmd, action);
         try {

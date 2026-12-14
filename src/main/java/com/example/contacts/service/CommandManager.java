@@ -12,8 +12,8 @@ import java.util.Deque;
  * Improvements (see Architectural Review):
  *  - Issue 2.1: History is now bounded by MAX_HISTORY to prevent unbounded heap growth.
  *               When the undo stack exceeds the limit, the oldest (bottom) entry is
- *               silently dropped — the user simply cannot undo that far back.
- *  - Issue 2.4: Commands already carry an {@code executed} flag guard — idempotency
+ *               silently dropped вЂ” the user simply cannot undo that far back.
+ *  - Issue 2.4: Commands already carry an {@code executed} flag guard вЂ” idempotency
  *               is maintained at the command level.
  */
 public final class CommandManager {
@@ -29,11 +29,11 @@ public final class CommandManager {
     private final Deque<Command> redoStack = new ArrayDeque<>();
     private AuditLogger logger;
 
-    public void setLogger(AuditLogger logger) {
+    public synchronized void setLogger(AuditLogger logger) {
         this.logger = logger;
     }
 
-    public void executeCommand(Command cmd) {
+    public synchronized void executeCommand(Command cmd) {
         cmd.execute();
         undoStack.push(cmd);
         redoStack.clear();
@@ -46,15 +46,15 @@ public final class CommandManager {
         }
     }
 
-    public boolean canUndo() {
+    public synchronized boolean canUndo() {
         return !undoStack.isEmpty();
     }
 
-    public boolean canRedo() {
+    public synchronized boolean canRedo() {
         return !redoStack.isEmpty();
     }
 
-    public void undo() {
+    public synchronized void undo() {
         if (!canUndo()) {
             System.out.println("Nothing to undo");
             return;
@@ -71,7 +71,7 @@ public final class CommandManager {
         }
     }
 
-    public void redo() {
+    public synchronized void redo() {
         if (!canRedo()) {
             System.out.println("Nothing to redo");
             return;
@@ -87,11 +87,11 @@ public final class CommandManager {
         }
     }
 
-    public int getUndoStackSize() {
+    public synchronized int getUndoStackSize() {
         return undoStack.size();
     }
 
-    public int getRedoStackSize() {
+    public synchronized int getRedoStackSize() {
         return redoStack.size();
     }
 

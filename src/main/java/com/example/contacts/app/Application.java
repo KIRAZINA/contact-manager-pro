@@ -1,5 +1,6 @@
 package com.example.contacts.app;
 
+import com.example.contacts.api.ContactApiServer;
 import com.example.contacts.controller.ContactController;
 import com.example.contacts.domain.entity.Contact;
 import com.example.contacts.observer.AuditLogger;
@@ -14,9 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Application entry point.
@@ -32,6 +35,27 @@ import java.util.concurrent.TimeUnit;
 public final class Application {
 
     public static void main(String[] args) {
+        // -------------------------------------------------------
+        // 0. Startup mode: CLI (default), --server (HTTP only),
+        //    or --hybrid (HTTP background + CLI foreground).
+        //    Port: --port=N, else $PORT, else 8080.
+        // -------------------------------------------------------
+        boolean serverMode = false;
+        boolean hybridMode = false;
+        int port = defaultPort();
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (arg.equals("--server")) {
+                serverMode = true;
+            } else if (arg.equals("--hybrid")) {
+                hybridMode = true;
+            } else if (arg.startsWith("--port=")) {
+                port = parsePort(arg.substring("--port=".length()), port);
+            } else if (arg.equals("--port") && i + 1 < args.length) {
+                port = parsePort(args[++i], port);
+            }
+        }
+
         // -------------------------------------------------------
         // 1. Initialize SQLite repository (Issue 4.x)
         // -------------------------------------------------------
@@ -58,10 +82,18 @@ public final class Application {
         ContactController controller = new ContactController(service);
 
         // -------------------------------------------------------
-        // 5. Crash-safe shutdown hook — flush on SIGTERM (Issue 9.2)
+        // 5. Crash-safe shutdown hook — stop HTTP server (if any),
+        //    then flush on SIGTERM (Issue 9.2)
         // -------------------------------------------------------
+        AtomicReference<ContactApiServer> apiServerRef = new AtomicReference<>();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.println("[Shutdown] Flushing data...");
+            ContactApiServer api = apiServerRef.get();
+            if (api != null) {
+                try { api.stop(); } catch (Exception e) {
+                    System.err.println("[Shutdown] HTTP server stop error: " + e.getMessage());
+                }
+            }
             service.flush(); // WAL checkpoint
             repository.close();
             System.out.println("[Shutdown] Flush complete.");
@@ -90,18 +122,62 @@ public final class Application {
         );
 
         // -------------------------------------------------------
-        // 7. Launch the console interface
+        // 6.5. HTTP API server (--server / --hybrid modes)
         // -------------------------------------------------------
-        ConsoleView view = new ConsoleView(controller);
-        view.start();
+        if (serverMode || hybridMode) {
+            ContactApiServer apiServer = new ContactApiServer(controller, repository, port);
+            apiServerRef.set(apiServer);
+            apiServer.start();
+            System.out.println("HTTP API listening on port " + apiServer.port()
+                    + (hybridMode ? " (hybrid mode)" : " (server mode)"));
+        }
+
+        // -------------------------------------------------------
+        // 7. Launch the console interface (default + hybrid), or
+        //    block the main thread in pure server mode until the
+        //    shutdown hook runs (SIGTERM / normal JVM exit).
+        // -------------------------------------------------------
+        if (serverMode && !hybridMode) {
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        } else {
+            ConsoleView view = new ConsoleView(controller);
+            view.start();
+        }
 
         // -------------------------------------------------------
         // 8. Normal-exit flush (shutdown hook also fires, but explicit is cleaner)
         // -------------------------------------------------------
         scheduler.shutdown();
+        ContactApiServer apiOnExit = apiServerRef.get();
+        if (apiOnExit != null) {
+            try { apiOnExit.stop(); } catch (Exception e) {
+                System.err.println("[Shutdown] HTTP server stop error: " + e.getMessage());
+            }
+        }
         service.flush();
         repository.close();
         System.out.println("Data saved. Goodbye.");
+    }
+
+    private static int defaultPort() {
+        String env = System.getenv("PORT");
+        if (env != null && !env.isBlank()) {
+            return parsePort(env.trim(), 8080);
+        }
+        return 8080;
+    }
+
+    private static int parsePort(String raw, int fallback) {
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            System.err.println("Warning: invalid port '" + raw + "' — using " + fallback);
+            return fallback;
+        }
     }
 
     /**

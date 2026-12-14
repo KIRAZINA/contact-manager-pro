@@ -259,13 +259,6 @@ public final class Contact {
         }
     }
 
-    private void ensureAtLeastOneContactPoint() {
-        if (phones.isEmpty() && emails.isEmpty()) {
-            throw new ValidationException("contact",
-                    "The contact must contain at least an email address or telephone number");
-        }
-    }
-
     private void touch() {
         this.updatedAt = LocalDateTime.now();
         if (updatedAt.isBefore(createdAt)) {
